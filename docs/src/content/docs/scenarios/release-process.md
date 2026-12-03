@@ -4,7 +4,7 @@ Squad has three automated release channels:
 
 | Channel | Source | Version | npm tag | Package managers |
 |---------|--------|---------|---------|------------------|
-| Insider | Manual insider dispatch from `dev` | `X.Y.Z-insider.N` | `insider` | Homebrew and WinGet |
+| Insider | Manual insider dispatch from `dev` | `X.Y.Z-insider.N` | `insider` | None |
 | Preview | Manual release dispatch from `dev` (exact SHA) | `X.Y.Z-preview.N` | `insider` (+ `preview` alias) | Held |
 | Stable | Sanitized promotion to `main` | `X.Y.Z` | `latest` | Homebrew and WinGet |
 
@@ -131,9 +131,10 @@ gh run watch
 ```
 
 The workflow computes the next immutable `X.Y.Z-insider.N` version, publishes
-both npm packages, creates a GitHub prerelease, uploads standalone archives,
-updates `squad-insider` in Homebrew, and opens or reuses the
-`bradygaster.Squad.Insider` WinGet PR.
+both npm packages, creates a GitHub prerelease, and uploads standalone
+archives. It does not enable `publish_package_managers` when it calls
+`squad-standalone-release.yml`, so it does not update the `squad-insider`
+Homebrew cask or open a `bradygaster.Squad.Insider` WinGet PR.
 
 ## Publish stable
 
@@ -242,8 +243,10 @@ artifact of the run must report `"outcome": "COMPLETE"`. The
 `release-evidence-<sha>` artifact holds the exact tarballs, their sha256 and
 npm integrity, the verification manifest and its `provenance.json`. When
 standalone publication was requested, the GitHub Release must contain six
-archives and `SHA256SUMS.txt`, and the channel must update its Homebrew cask
-and create or reuse its WinGet PR:
+archives and `SHA256SUMS.txt`. When `publish_package_managers` was also
+enabled, the channel must update its Homebrew cask and create or reuse its
+WinGet PR. The Insider workflow does not enable it, so Insider releases skip
+this check:
 
 | Channel | Homebrew cask | WinGet identifier |
 |---------|---------------|-------------------|
