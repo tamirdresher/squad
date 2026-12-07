@@ -1076,8 +1076,8 @@ describe('central resolver: config, session, fallback sources + rationale (#1720
       'sess-model',
       'session',
     );
-    expect(r.rationale, `session rationale should say the model is inherited: '${r.rationale}'`).toMatch(
-      /session model 'sess-model' inherited/,
+    expect(r.rationale, `session rationale should describe a request: '${r.rationale}'`).toMatch(
+      /session model 'sess-model' requested/,
     );
   });
 

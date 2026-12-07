@@ -422,12 +422,107 @@ describe('squad_route handler', () => {
     expect(result).toMatchObject({ resultType: 'success' });
     expect((result as any).textResultForLlm).toContain('fenster');
     expect((result as any).toolTelemetry.sessionId).toBeDefined();
+    expect((result as any).toolTelemetry).not.toHaveProperty('modelConfirmation');
     expect((result as any).toolTelemetry.routeRequest).toMatchObject({
       targetAgent: 'fenster',
       priority: 'high',
       context: 'Related to PRD-2',
     });
     expect(deps.compileCharter).toHaveBeenCalledWith('fenster');
+    expect(deps.createSession).toHaveBeenCalledOnce();
+  });
+
+  it('discloses that a requested Fusion tier is unconfirmed in the route result', async () => {
+    const deps = buildMockFanOutDeps({ resolveModel: vi.fn(async () => 'hydrafusion') });
+    const registry = new ToolRegistry('.test-squad-route', undefined, undefined, undefined, () => deps);
+    const tool = registry.getTool('squad_route')!;
+    const result = await tool.handler(
+      { targetAgent: 'fenster', task: 'Review' } as RouteRequest,
+      {
+        sessionId: 'test-session',
+        toolCallId: 'test-call',
+        toolName: 'squad_route',
+        arguments: {},
+      },
+    );
+
+    expect(result).toMatchObject({
+      resultType: 'success',
+      textResultForLlm: expect.stringMatching(/Fusion was requested.*unconfirmed.*host may fall back/i),
+      toolTelemetry: { modelConfirmation: 'unverified' },
+    });
+    expect(deps.createSession).toHaveBeenCalledWith({
+      model: 'hydrafusion',
+      clientName: 'squad-agent-fenster',
+    });
+  });
+
+  it('fails a strict Fusion route before spawning even when the resolver returns another model', async () => {
+    const deps = buildMockFanOutDeps();
+    const registry = new ToolRegistry('.test-squad-route', undefined, undefined, undefined, () => deps);
+    const tool = registry.getTool('squad_route')!;
+    const result = await tool.handler(
+      { targetAgent: 'fenster', task: 'Review', requireConfirmedFusion: true } as RouteRequest,
+      {
+        sessionId: 'test-session',
+        toolCallId: 'test-call',
+        toolName: 'squad_route',
+        arguments: {},
+      },
+    );
+
+    expect(tool.parameters).toMatchObject({
+      properties: { requireConfirmedFusion: { type: 'boolean' } },
+    });
+    expect(result).toMatchObject({
+      resultType: 'failure',
+      textResultForLlm: expect.stringMatching(/cannot confirm.*no session was created/i),
+    });
+    expect(deps.createSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['string true', 'true'],
+    ['string false', 'false'],
+    ['number', 1],
+    ['null', null],
+    ['array', []],
+    ['object', {}],
+    ['undefined', undefined],
+  ])('rejects a supplied non-boolean Fusion requirement: %s', async (_label, value) => {
+    const deps = buildMockFanOutDeps();
+    const getDeps = vi.fn(() => deps);
+    const registry = new ToolRegistry('.test-squad-route', undefined, undefined, undefined, getDeps);
+    const tool = registry.getTool('squad_route')!;
+    const result = await tool.handler(
+      { targetAgent: 'fenster', task: 'Review', requireConfirmedFusion: value } as unknown as RouteRequest,
+      {
+        sessionId: 'test-session',
+        toolCallId: 'test-call',
+        toolName: 'squad_route',
+        arguments: {},
+      },
+    );
+
+    expect(result).toMatchObject({
+      resultType: 'failure',
+      error: 'invalid-require-confirmed-fusion',
+      textResultForLlm: expect.stringMatching(/requireConfirmedFusion.*boolean/i),
+    });
+    expect(getDeps).not.toHaveBeenCalled();
+    expect(deps.compileCharter).not.toHaveBeenCalled();
+    expect(deps.createSession).not.toHaveBeenCalled();
+  });
+
+  it('accepts an explicit false Fusion requirement', async () => {
+    const deps = buildMockFanOutDeps();
+    const registry = new ToolRegistry('.test-squad-route', undefined, undefined, undefined, () => deps);
+    const result = await registry.getTool('squad_route')!.handler(
+      { targetAgent: 'fenster', task: 'Review', requireConfirmedFusion: false },
+      { sessionId: 'test-session', toolCallId: 'test-call', toolName: 'squad_route', arguments: {} },
+    );
+
+    expect(result).toMatchObject({ resultType: 'success' });
     expect(deps.createSession).toHaveBeenCalledOnce();
   });
 

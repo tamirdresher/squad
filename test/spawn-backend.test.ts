@@ -61,6 +61,7 @@ describe('spawn backends', () => {
       prompt: 'Draft release notes',
       model: 'claude-haiku-4.5',
       reasoningEffort: 'medium',
+      contextTier: 'long_context',
     });
 
     expect(handle).toEqual({
@@ -79,9 +80,154 @@ describe('spawn backends', () => {
         mode: 'plan',
         model: 'claude-haiku-4.5',
         reasoning_effort: 'medium',
+        context_tier: 'long_context',
       },
     });
     expect(backend.getActiveCount()).toBe(1);
+  });
+
+  it.each(['hydrafusion', ' HYDRAFUSION '])(
+    'requests App Fusion High as an unverified auto tier for %s',
+    async (model) => {
+      const createSession = vi.fn(async () => ({
+        sessionId: 'fusion-session',
+        sendMessage: vi.fn(async () => undefined),
+      })) satisfies CreateSessionFn;
+      const backend = new SessionSpawnBackend(createSession, {
+        projectId: 'project-123',
+        coordinateWithCreator: false,
+        notifyOnIdle: 'always',
+        mode: 'plan',
+      });
+
+      const handle = await backend.spawn({
+        agentName: 'verbal',
+        name: 'verbal',
+        description: 'Verbal drafting release notes',
+        prompt: 'Draft release notes',
+        model,
+        reasoningEffort: 'high',
+        contextTier: 'long_context',
+      });
+
+      expect(createSession).toHaveBeenCalledExactlyOnceWith({
+        name: 'Verbal drafting release notes',
+        coordinate_with_creator: false,
+        notify_on_idle: 'always',
+        project_id: 'project-123',
+        kickoff: {
+          prompt: 'Draft release notes',
+          mode: 'plan',
+          model: 'auto',
+          auto_tier: 'hydrafusion',
+          reasoning_effort: 'high',
+          context_tier: 'long_context',
+        },
+      });
+      expect(handle).toEqual({
+        id: 'fusion-session',
+        agentName: 'verbal',
+        platform: 'app',
+        success: true,
+        modelConfirmation: 'unverified',
+      });
+    },
+  );
+
+  it.each(['hydrafusion-max', ' HYDRAFUSION-MAX '])(
+    'rejects unverified App Fusion Max rather than mapping %s to High',
+    async (model) => {
+      const createSession = vi.fn(async () => ({
+        sessionId: 'must-not-start',
+        sendMessage: vi.fn(async () => undefined),
+      })) satisfies CreateSessionFn;
+      const backend = new SessionSpawnBackend(createSession);
+      const handle = await backend.spawn({
+        agentName: 'verbal',
+        name: 'verbal',
+        description: 'Verbal drafting notes',
+        prompt: 'Draft notes',
+        model,
+      });
+
+      expect(handle.success).toBe(false);
+      expect(handle.error).toMatch(/Max.*identifier is unverified/i);
+      expect(createSession).not.toHaveBeenCalled();
+      expect(backend.getActiveCount()).toBe(0);
+    },
+  );
+
+  it('fails a strict App Fusion requirement before creating a child session', async () => {
+    const createSession = vi.fn(async () => ({
+      sessionId: 'must-not-start',
+      sendMessage: vi.fn(async () => undefined),
+    })) satisfies CreateSessionFn;
+    const backend = new SessionSpawnBackend(createSession);
+    const handle = await backend.spawn({
+      agentName: 'verbal',
+      name: 'verbal',
+      description: 'Verbal drafting notes',
+      prompt: 'Draft notes',
+      model: 'hydrafusion',
+      requireConfirmedFusion: true,
+    });
+
+    expect(handle.success).toBe(false);
+    expect(handle.error).toMatch(/does not expose confirmation.*no child session was created/i);
+    expect(createSession).not.toHaveBeenCalled();
+    expect(backend.getActiveCount()).toBe(0);
+  });
+
+  it.each(['app', 'cli'] as const)(
+    'does not satisfy a strict Fusion requirement with a non-Fusion %s session',
+    async (platform) => {
+      const createSession = vi.fn(async () => ({
+        sessionId: 'must-not-start',
+        sendMessage: vi.fn(async () => undefined),
+      })) satisfies CreateSessionFn;
+      const backend = platform === 'app'
+        ? new SessionSpawnBackend(createSession)
+        : new TaskSpawnBackend(createSession);
+
+      const handle = await backend.spawn({
+        agentName: 'verbal',
+        name: 'verbal',
+        description: 'Verbal drafting notes',
+        prompt: 'Draft notes',
+        model: 'claude-haiku-4.5',
+        requireConfirmedFusion: true,
+      });
+
+      expect(handle.success).toBe(false);
+      expect(handle.error).toMatch(/cannot confirm|does not expose confirmation/i);
+      expect(createSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps generic session-factory Fusion requests separate from App tiers', async () => {
+    const sendMessage = vi.fn(async () => undefined);
+    const createSession = vi.fn(async () => ({ sessionId: 'generic-fusion', sendMessage })) satisfies CreateSessionFn;
+    const backend = new TaskSpawnBackend(createSession);
+    const request = {
+      agentName: 'fenster',
+      name: 'fenster',
+      description: 'Fenster investigating',
+      prompt: 'Investigate',
+      model: 'hydrafusion',
+    };
+
+    const handle = await backend.spawn(request);
+    expect(createSession).toHaveBeenCalledExactlyOnceWith({
+      model: 'hydrafusion',
+      clientName: 'squad-agent-fenster',
+    });
+    expect(sendMessage).toHaveBeenCalledExactlyOnceWith({ prompt: 'Investigate', mode: 'immediate' });
+    expect(handle).toMatchObject({ success: true, modelConfirmation: 'unverified' });
+
+    const strict = await backend.spawn({ ...request, requireConfirmedFusion: true });
+    expect(strict.success).toBe(false);
+    expect(strict.error).toMatch(/cannot confirm.*no session was created/i);
+    expect(createSession).toHaveBeenCalledTimes(1);
   });
 
   it('SessionSpawnBackend rejects new spawns at the concurrency cap until release()', async () => {

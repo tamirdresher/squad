@@ -246,6 +246,26 @@ describe('SquadCoordinator', () => {
       expect(result.strategy).toBe('fallback');
     });
 
+    it('passes a strict Fusion requirement to fan-out even when the resolver picks another model', async () => {
+      const deps = makeFanOutDeps();
+      const coord = new SquadCoordinator({
+        config: makeConfig(),
+        compiledRouter: makeRouter(),
+        fanOutDeps: deps,
+      });
+      const result = await coord.handleMessage(
+        'fix bug in auth',
+        makeContext({ requireConfirmedFusion: true }),
+      );
+
+      expect(result.strategy).toBe('fallback');
+      expect(result.spawnResults?.[0]).toMatchObject({
+        status: 'failed',
+        error: expect.stringMatching(/cannot confirm.*no session was created/i),
+      });
+      expect(deps.createSession).not.toHaveBeenCalled();
+    });
+
     it('does not spawn when no fanOutDeps provided', async () => {
       const coord = new SquadCoordinator({
         config: makeConfig(),
@@ -600,6 +620,8 @@ describe('coordinator spawn guidance contract (#1720)', () => {
   const AGENT_FILES = ['.squad-templates/squad.agent.md', '.github/agents/squad.agent.md'];
   const REFERENCE_FILE = '.squad-templates/model-selection-reference.md';
   const SPAWN_REFERENCE_FILE = '.squad-templates/spawn-reference.md';
+  const LEGACY_SKILL_FILE = '.copilot/skills/model-selection/SKILL.md';
+  const PUBLIC_GUIDE_FILE = 'docs/src/content/docs/features/model-selection.md';
 
   const knownIds = new Set<string>([
     ...MODEL_CATALOG.map((m) => m.id.toLowerCase()),
@@ -678,5 +700,59 @@ describe('coordinator spawn guidance contract (#1720)', () => {
     for (const source of [...order, 'fallback']) {
       expect(reference, `${REFERENCE_FILE} must document resolver source '${source}'`).toContain(`\`${source}\``);
     }
+  });
+
+  it('guards preview requests at the actual coordinator and spawn boundaries', () => {
+    for (const file of AGENT_FILES) {
+      const { body } = section(readFileSync(resolve(ROOT, file), 'utf8'), '### Per-Agent Model Selection', file);
+      expect(body, file).toContain('success and a listed schema ID do not confirm the requested tier');
+      expect(body, file).toContain('Omitting the model is not proof of inheritance');
+      expect(body, file).toContain('For a strict requirement, stop unless the host confirms the actual tier');
+      expect(body, file).toContain('user- or policy-authorized non-preview alternative');
+      expect(body, file).toContain('Native task-tier selection needs a Copilot CLI/runtime change');
+      expect(body, file).toContain('never move work to a child session to bypass dispatch, depth, or isolation rules');
+    }
+
+    const spawn = readFileSync(resolve(ROOT, SPAWN_REFERENCE_FILE), 'utf8');
+    expect(spawn).toContain('the host may silently select a different tier');
+    expect(spawn).toContain('stop before creating the child');
+    expect(spawn).toContain('do not retry an unverified backend');
+    expect(spawn).toContain('a call can fail or appear to dispatch a different underlying model');
+    expect(spawn).toContain('Omitting `model` is not proof of inheritance');
+    expect(spawn).toContain('Never move a task to a child session solely for model selection');
+
+    const reference = readFileSync(resolve(ROOT, REFERENCE_FILE), 'utf8');
+    const appendix = reference.slice(reference.search(/^## Appendix A\b/m));
+    expect(appendix).toContain("kickoff: { model: 'auto', auto_tier: 'hydrafusion' }");
+    expect(appendix).toContain('The App identifier for `hydrafusion-max` is unverified');
+    expect(appendix).toContain("modelConfirmation: 'unverified'");
+    expect(appendix).toContain('does not confirm the child tier');
+    for (const file of [REFERENCE_FILE, PUBLIC_GUIDE_FILE]) {
+      const text = readFileSync(resolve(ROOT, file), 'utf8');
+      expect(text, file).not.toMatch(/firstDispatchedModel|modelSelectionSource|session\.fusion_resolved|model\.call_start/i);
+      expect(text, file).not.toMatch(/account lacked a required model entitlement/i);
+    }
+  });
+
+  it('treats omitted task models as host-dependent and discloses preview alternatives', () => {
+    for (const file of AGENT_FILES) {
+      const { body } = section(readFileSync(resolve(ROOT, file), 'utf8'), '### Per-Agent Model Selection', file);
+      const fallback = body.split('\n').find((line) => line.startsWith('For ordinary models,'));
+      expect(fallback, file).toMatch(/host-dependent/i);
+      expect(fallback, file).toMatch(/omit[^.]*only (?:if|when)[^.]*host-selected[^.]*authorized/i);
+      expect(fallback, file).toMatch(/otherwise stop/i);
+      expect(fallback, file).not.toMatch(/omit[^.]*for the platform default/i);
+    }
+    for (const file of [REFERENCE_FILE, LEGACY_SKILL_FILE]) {
+      const text = readFileSync(resolve(ROOT, file), 'utf8');
+      expect(text, file).toContain('host-dependent');
+      expect(text, file).toMatch(/omitt(?:ing|ed)[^.\n]*(?:does not|not proof)/i);
+      expect(text, file).toMatch(/preview[^.\n]*alternatives?[^.\n]*disclos/i);
+      expect(text, file).toContain('For an ordinary supported model, pass the resolved model');
+      expect(text, file).not.toMatch(/platform uses its built-in default/i);
+    }
+    const legacy = readFileSync(resolve(ROOT, LEGACY_SKILL_FILE), 'utf8');
+    expect(legacy).not.toMatch(/only set `model` when it differs from the platform default/i);
+    expect(legacy).not.toMatch(/resolved model IS `claude-sonnet-4\.6`/i);
   });
 });

@@ -29,14 +29,15 @@ When `create_session` is available, spawn commit-producing agents as **sub-sessi
 - **`notify_on_idle`**: `"once"` (coordinator gets notified when agent finishes)
 - **`kickoff.prompt`**: The full agent prompt (same as task prompt below)
 - **`kickoff.mode`**: `"autopilot"` (agents work autonomously)
-- **`kickoff.model`**: `"{resolved_model}"`
+- **`kickoff.model`**: `"{resolved_model}"` for ordinary models; use the preview-tier mapping in the model-selection reference for a supported preview request.
 
 **Constraints:**
 - **Max depth:** 1 — no sub-sub-sessions. If an agent needs to delegate, it uses `task` tool.
 - **Concurrency cap:** Maximum 4-5 simultaneous sub-sessions. Queue additional spawns.
-- **Fallback:** If `create_session` fails, degrade gracefully to `task` tool for that agent.
+- **Fallback:** If `create_session` fails for an ordinary model, degrade gracefully to `task` for that agent. For a required preview orchestration choice, do not retry an unverified backend; use only a user- or policy-authorized, disclosed non-preview alternative or stop.
+- **Preview confirmation:** An App tier request is best effort; the host may silently select a different tier and a successful child session does not confirm the requested tier. If the requirement is strict and the host cannot confirm it, stop before creating the child. Do not invent a mapping for an unverified higher tier.
 
-**Sub-session template:**
+**Sub-session template for an ordinary supported model:** For a preview choice, apply the mapping and confirmation rules in the model-selection reference instead of copying this model field.
 ```
 create_session({
   name: "{Name} {verb}ing {noun}",
@@ -58,6 +59,8 @@ create_session({
 ### Task Tool Spawn (CLI Mode)
 
 Standard spawn via `task` tool — used in CLI, or as fallback when `create_session` is unavailable:
+
+The `task` tool and App child sessions are different transports. A preview orchestration ID appearing in the task schema is not proof of support: a call can fail or appear to dispatch a different underlying model, and success does not confirm the effective tier. Omitting `model` is not proof of inheritance. Use a user- or policy-authorized, disclosed non-preview alternative, or stop clearly; a strict preview requirement needs actual host confirmation. Native task-tier selection requires a Copilot CLI/runtime change. Never move a task to a child session solely for model selection or bypass depth, isolation, or normal dispatch rules.
 
 - **`agent_type`**: `"general-purpose"` (always — this gives agents full tool access)
 - **`mode`**: `"background"` (default) or `"sync"` — use `"background"` for all parallelizable work; use `"sync"` only when the result is needed before the next step can proceed

@@ -18,7 +18,7 @@ import {
   type ModelResolutionSource,
   type TaskType,
 } from './model-selector.js';
-import { VALID_REASONING_EFFORTS, VALID_CONTEXT_TIERS, isModelSelectionProfile, isPreviewModel, type ModelSelectionProfile } from '../config/models.js';
+import { VALID_REASONING_EFFORTS, VALID_CONTEXT_TIERS, isHydraFusionModel, isModelSelectionProfile, isPreviewModel, type ModelSelectionProfile } from '../config/models.js';
 import type { CostPolicyConfig, SessionCostPolicyOverride } from '../config/models.js';
 import type { EventBus } from '../runtime/event-bus.js';
 import { ConfigurationError, SessionLifecycleError } from '../adapter/errors.js';
@@ -30,6 +30,23 @@ import { trace, SpanStatusCode } from '../runtime/otel-api.js';
 import { recordAgentSpawn, recordAgentDestroy, recordAgentError } from '../runtime/otel-metrics.js';
 
 const tracer = trace.getTracer('squad-sdk');
+
+function assertFusionProfileFallbackAvailable(resolved: ModelResolution): void {
+  const source = resolved.fallbackFrom?.source;
+  const fromFusion = isHydraFusionModel(resolved.fallbackFrom?.model) ||
+    isHydraFusionModel(resolved.policy?.originalModel);
+  if (
+    resolved.omitModel &&
+    resolved.profile === 'hydrafusion' &&
+    (source === 'task-auto' || source === 'default') &&
+    fromFusion
+  ) {
+    throw new Error(
+      'No available permitted fallback remains for the HydraFusion profile; refusing to create a session without an explicit model. ' +
+      'Select an authorized available model or adjust the cost policy.',
+    );
+  }
+}
 
 /**
  * Agent handle status.
@@ -45,7 +62,7 @@ export interface AgentHandle {
   agentName: string;
   /** Underlying session ID from Squad Client */
   sessionId: string;
-  /** Model being used for this agent */
+  /** Model requested for this agent; the host may route to a different model. */
   model: string;
   /** How {@link model} was resolved (source, rationale, availability fallback). */
   modelResolution?: AgentModelResolution;
@@ -81,8 +98,10 @@ export interface AgentModelResolution {
   profile?: ModelSelectionProfile;
   /** Model and source preferred before an availability fallback. */
   fallbackFrom?: { model: string; source: ModelResolutionSource };
-  /** True when the model parameter was omitted so the platform default applies. */
+  /** True when the model parameter was omitted and the host determines the model. */
   omitModel?: boolean;
+  /** Fusion was requested, but the host did not confirm the selected model/tier. */
+  modelConfirmation?: 'unverified';
 }
 
 /**
@@ -101,24 +120,30 @@ export interface SpawnAgentOptions {
   /** User-specified model override */
   modelOverride?: string;
 
+  /** Require Fusion for this spawn; the SDK session contract cannot confirm it and fails closed. */
+  requireConfirmedFusion?: boolean;
+
   /**
-   * Model picked for the current session, inherited by this spawn with source
-   * `session` (below explicit override and persistent config, above charter).
-   * Any id passes through, including opt-in preview models.
+   * Model picked for the current session, requested with source `session`
+   * (below explicit override and persistent config, above charter). The host
+   * may not honor the request, including for opt-in preview models.
    */
   sessionModel?: string;
 
   /**
    * Model ids known to be unavailable. The resolver falls forward along the
-   * fallback chain; when no candidate remains, `model` is omitted from the
-   * session config so the platform default applies.
+   * fallback chain; when no candidate remains, ordinary choices omit `model`
+   * from the session config. An explicitly selected preview model or an
+   * exhausted Fusion-profile fallback instead fails before session creation.
    */
   unavailableModels?: Iterable<string>;
 
   /**
    * Live model list from the runtime (for example the session model enum).
    * Authoritative for availability: ids not listed are skipped with visible
-   * fallback provenance. Omit when no live list is known.
+   * fallback provenance, except explicitly selected preview models and
+   * exhausted Fusion-profile fallbacks, which fail before session creation.
+   * Omit when no live list is known.
    */
   availableModels?: Iterable<string>;
 
@@ -236,6 +261,7 @@ export class AgentLifecycleManager {
       task,
       taskType = 'code',
       modelOverride,
+      requireConfirmedFusion,
       sessionModel,
       unavailableModels,
       availableModels,
@@ -303,11 +329,30 @@ export class AgentLifecycleManager {
         agentRole: agentName,
         config: this.costPolicy ? { costPolicy: this.costPolicy } : undefined,
         sessionCostPolicy,
-        unavailableModels,
-        availableModels,
+        unavailableModels: unavailableModels ? Array.from(unavailableModels) : undefined,
+        availableModels: availableModels ? Array.from(availableModels) : undefined,
       };
       
       let resolvedModel = resolveModel(modelOptions);
+      const preferred = resolvedModel.fallbackFrom;
+      if (requireConfirmedFusion) {
+        throw new Error(
+          'The SDK session contract cannot confirm a required Fusion model or tier; no session was created. ' +
+          'Use a host that provides confirmation or explicitly allow a best-effort request.',
+        );
+      }
+      if (
+        preferred &&
+        isPreviewModel(preferred.model) &&
+        preferred.source !== 'task-auto' &&
+        preferred.source !== 'default'
+      ) {
+        throw new Error(
+          `Required preview model '${preferred.model}' (${preferred.source}) is known to be unavailable; ` +
+          'no substitute was selected. Choose an authorized available model or adjust the availability policy.',
+        );
+      }
+      assertFusionProfileFallbackAvailable(resolvedModel);
       span.setAttribute('model.id', resolvedModel.model);
       span.setAttribute('model.source', resolvedModel.source);
       if (resolvedModel.profile) span.setAttribute('model.profile', resolvedModel.profile);
@@ -361,8 +406,9 @@ export class AgentLifecycleManager {
         }
         resolvedModel = resolveModel({
           ...modelOptions,
-          unavailableModels: [...(unavailableModels ?? []), rejected],
+          unavailableModels: [...(modelOptions.unavailableModels ?? []), rejected],
         });
+        assertFusionProfileFallbackAvailable(resolvedModel);
         span.setAttribute('model.id', resolvedModel.model);
         await this.emitModelResolved(agentName, resolvedModel);
         await this.noticePreviewUnavailable(agentName, rejected, resolvedModel);
@@ -380,6 +426,7 @@ export class AgentLifecycleManager {
           ...(resolvedModel.profile ? { profile: resolvedModel.profile } : {}),
           ...(resolvedModel.fallbackFrom ? { fallbackFrom: resolvedModel.fallbackFrom } : {}),
           ...(resolvedModel.omitModel ? { omitModel: true } : {}),
+          ...(isHydraFusionModel(resolvedModel.model) ? { modelConfirmation: 'unverified' as const } : {}),
         },
         session,
         idleTimeout,
@@ -539,6 +586,7 @@ export class AgentLifecycleManager {
         ...(resolved.profile ? { profile: resolved.profile } : {}),
         ...(resolved.fallbackFrom ? { fallbackFrom: resolved.fallbackFrom } : {}),
         ...(resolved.omitModel ? { omitModel: true } : {}),
+        ...(isHydraFusionModel(resolved.model) ? { modelConfirmation: 'unverified' } : {}),
       },
       timestamp: new Date(),
     });
@@ -593,8 +641,17 @@ export class AgentLifecycleManager {
     const outcome = resolved.policy;
     if (!outcome) return;
 
-    if (outcome.warning) {
-      console.warn(`[squad:cost-policy] ${agentName}: ${outcome.warning}`);
+    const warning = outcome.warning &&
+      outcome.action === 'downgraded-to-ceiling' &&
+      isHydraFusionModel(outcome.originalModel) &&
+      resolved.fallbackFrom &&
+      !resolved.omitModel &&
+      resolved.model !== outcome.finalModel
+      ? `${outcome.warning} The cost-policy choice '${outcome.finalModel}' is unavailable; using '${resolved.model}' instead.`
+      : outcome.warning;
+
+    if (warning) {
+      console.warn(`[squad:cost-policy] ${agentName}: ${warning}`);
     }
 
     if (this.eventBus) {
@@ -606,7 +663,7 @@ export class AgentLifecycleManager {
           action: outcome.action,
           originalModel: outcome.originalModel,
           finalModel: outcome.finalModel,
-          warning: outcome.warning,
+          warning,
         },
         timestamp: new Date(),
       });

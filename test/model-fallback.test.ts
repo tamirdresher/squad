@@ -7,7 +7,7 @@
  * @module test/model-fallback
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   ModelRegistry,
   MODEL_CATALOG,
@@ -19,6 +19,7 @@ import {
   type ModelResolutionOptions,
 } from '@bradygaster/squad-sdk/agents';
 import { MODELS } from '@bradygaster/squad-sdk/runtime/constants';
+import { EventBus } from '@bradygaster/squad-sdk/runtime/event-bus';
 
 // ============================================================================
 // Cross-tier fallback: standard chain tries all models in order
@@ -373,6 +374,223 @@ describe('Resolver → ModelFallbackExecutor exhausted chain (omitModel, PR #222
     const run = new ModelFallbackExecutor().execute(resolved, 'agent', async (model) => { tried.push(model); return model; });
     await expect(run, `execute(${JSON.stringify(resolved)})`).rejects.toThrow(/omitModel/);
     expect(tried, `fn calls for ${JSON.stringify(resolved)}`).toEqual([]);
+  });
+});
+
+describe('ModelFallbackExecutor preview and Fusion-profile policy', () => {
+  const premium = MODELS.FALLBACK_CHAINS.premium;
+  const makeCallbacks = () => ({
+    model: vi.fn(async (model: string) => `model:${model}`),
+    platformDefault: vi.fn(async () => 'host-selected'),
+  });
+
+  it.each([
+    ['userOverride', 'user-override', 'HyDrAfUsIoN'],
+    ['configModel', 'config', 'hydrafusion-max'],
+    ['sessionModel', 'session', 'hydrafusion'],
+    ['charterPreference', 'charter', 'hydrafusion-max'],
+  ] as const)('rejects an availability-replaced explicit %s preview before either callback', async (layer, source, model) => {
+    const resolved = resolveAgentModel({ [layer]: model, availableModels: [premium[0]!] });
+    expect(resolved).toMatchObject({
+      source: 'fallback',
+      fallbackFrom: { model, source },
+      model: premium[0],
+    });
+    const callbacks = makeCallbacks();
+
+    await expect(new ModelFallbackExecutor().execute(resolved, 'agent', callbacks.model, callbacks))
+      .rejects.toThrow(/required preview model.*known to be unavailable.*no substitute/i);
+    expect(callbacks.model).not.toHaveBeenCalled();
+    expect(callbacks.platformDefault).not.toHaveBeenCalled();
+  });
+
+  it('rejects an exhausted explicit preview before the model-less callback', async () => {
+    const resolved = resolveAgentModel({ userOverride: 'hydrafusion-max', availableModels: [] });
+    expect(resolved).toMatchObject({
+      omitModel: true,
+      fallbackFrom: { model: 'hydrafusion-max', source: 'user-override' },
+    });
+    const callbacks = makeCallbacks();
+
+    await expect(new ModelFallbackExecutor().execute(resolved, 'agent', callbacks.model, callbacks))
+      .rejects.toThrow(/required preview model.*no substitute/i);
+    expect(callbacks.model).not.toHaveBeenCalled();
+    expect(callbacks.platformDefault).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['quality-first', 'hydrafusion'],
+    ['hydrafusion', 'hydrafusion-max'],
+  ] as const)('rejects an unavailable %s task-model preview %s without profile fallback authority', async (profile, model) => {
+    const resolved = resolveAgentModel({ profile, taskModel: model, availableModels: [premium[0]!] });
+    expect(resolved.fallbackFrom).toEqual({ model, source: 'task-auto' });
+    const callbacks = makeCallbacks();
+
+    await expect(new ModelFallbackExecutor().execute(resolved, 'agent', callbacks.model, callbacks))
+      .rejects.toThrow(/required preview model.*no substitute/i);
+    expect(callbacks.model).not.toHaveBeenCalled();
+    expect(callbacks.platformDefault).not.toHaveBeenCalled();
+  });
+
+  it('does not silently replace a task-model Max preview during cost resolution', async () => {
+    const resolved = resolveAgentModel({
+      profile: 'hydrafusion', taskModel: 'hydrafusion-max', sessionCostPolicy: { maxCategory: 'versatile' },
+    });
+    expect(resolved.policy).toMatchObject({ action: 'downgraded-to-ceiling', originalModel: 'hydrafusion-max' });
+    const callbacks = makeCallbacks();
+
+    await expect(new ModelFallbackExecutor().execute(resolved, 'agent', callbacks.model, callbacks))
+      .rejects.toThrow(/required preview model.*replaced.*no substitute/i);
+    expect(callbacks.model).not.toHaveBeenCalled();
+    expect(callbacks.platformDefault).not.toHaveBeenCalled();
+  });
+
+  it.each(['hydrafusion', 'HYDRAFUSION-MAX'])(
+    'does not retry after an explicit %s callback fails',
+    async (model) => {
+      const resolved = resolveAgentModel({ sessionModel: model });
+      const failure = new Error('model rejected by host');
+      const callback = vi.fn(async (candidate: string) => {
+        if (candidate === model) throw failure;
+        return 'unexpected alternative';
+      });
+      const platformDefault = vi.fn(async () => 'unexpected host selection');
+      const executor = new ModelFallbackExecutor();
+
+      await expect(executor.execute(resolved, 'agent', callback, { platformDefault }))
+        .rejects.toThrow(/required preview model.*no substitute.*model rejected/i);
+      expect(callback).toHaveBeenCalledTimes(1);
+      expect(callback).toHaveBeenCalledWith(model);
+      expect(platformDefault).not.toHaveBeenCalled();
+      expect(executor.getHistory('agent').map((attempt) => attempt.model)).toEqual([model]);
+    },
+  );
+
+  it('keeps a successful explicit preview request as a non-fallback', async () => {
+    const resolved = resolveAgentModel({ userOverride: 'hydrafusion' });
+    const callbacks = makeCallbacks();
+    const result = await new ModelFallbackExecutor().execute(resolved, 'agent', callbacks.model, callbacks);
+
+    expect(result).toMatchObject({ model: 'hydrafusion', didFallback: false, attempts: [] });
+    expect(result).not.toHaveProperty('fallbackFrom');
+    expect(callbacks.model).toHaveBeenCalledOnce();
+    expect(callbacks.platformDefault).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a task-model Max preview as a Fusion-profile High fallback', async () => {
+    const resolved = resolveAgentModel({ profile: 'hydrafusion', taskModel: 'hydrafusion-max' });
+    const callback = vi.fn(async (_model: string) => { throw new Error('model rejected'); });
+    const platformDefault = vi.fn(async () => 'unexpected host selection');
+
+    await expect(new ModelFallbackExecutor().execute(resolved, 'agent', callback, { platformDefault }))
+      .rejects.toThrow(/required preview model.*no substitute/i);
+    expect(callback).toHaveBeenCalledOnce();
+    expect(callback).toHaveBeenCalledWith('hydrafusion-max');
+    expect(platformDefault).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['availability', undefined],
+    ['cost-ceiling downgrade', { maxCategory: 'versatile' as const }],
+  ])('does not use a model-less callback when the Fusion profile exhausts %s', async (_label, sessionCostPolicy) => {
+    const resolved = resolveAgentModel({
+      profile: 'hydrafusion', taskType: 'review', availableModels: [], sessionCostPolicy,
+    });
+    expect(resolved).toMatchObject({ source: 'fallback', omitModel: true });
+    if (sessionCostPolicy) {
+      expect(resolved.policy).toMatchObject({ action: 'downgraded-to-ceiling', originalModel: 'hydrafusion' });
+      expect(resolved.fallbackFrom?.model).not.toBe('hydrafusion');
+    } else {
+      expect(resolved.fallbackFrom).toEqual({ model: 'hydrafusion', source: 'task-auto' });
+    }
+    const callbacks = makeCallbacks();
+
+    await expect(new ModelFallbackExecutor().execute(resolved, 'agent', callbacks.model, callbacks))
+      .rejects.toThrow(/no available.*fallback.*hydrafusion profile/i);
+    expect(callbacks.model).not.toHaveBeenCalled();
+    expect(callbacks.platformDefault).not.toHaveBeenCalled();
+    expect(resolved.rationale).toMatch(/host-selected model/i);
+    expect(resolved.rationale).not.toMatch(/platform default/i);
+  });
+
+  it('never invokes the model-less callback after runtime Fusion-profile candidates fail', async () => {
+    const resolved = resolveAgentModel({
+      profile: 'hydrafusion', taskType: 'review', availableModels: ['hydrafusion', premium[0]!],
+    });
+    const callback = vi.fn(async (_model: string) => { throw new Error('unavailable'); });
+    const platformDefault = vi.fn(async () => 'unexpected host selection');
+
+    await expect(new ModelFallbackExecutor().execute(resolved, 'agent', callback, { platformDefault }))
+      .rejects.toThrow(/all models exhausted/i);
+    expect(callback.mock.calls.map(([model]) => model)).toEqual(['hydrafusion', premium[0]]);
+    expect(platformDefault).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['availability fallback', false, false],
+    ['cost downgrade', true, false],
+    ['cost downgrade followed by availability fallback', true, true],
+  ])('discloses the actual Fusion-profile alternative after %s', async (_label, useCeiling, skipFirst) => {
+    const sessionCostPolicy = useCeiling ? { maxCategory: 'versatile' as const } : undefined;
+    const first = resolveAgentModel({ profile: 'hydrafusion', taskType: 'review', sessionCostPolicy });
+    const available = useCeiling ? (skipFirst ? first.fallbackChain[1]! : first.model) : premium[0]!;
+    const resolved = resolveAgentModel({
+      profile: 'hydrafusion', taskType: 'review', sessionCostPolicy, availableModels: [available],
+    });
+    const eventBus = new EventBus();
+    const events: Array<Record<string, unknown>> = [];
+    eventBus.subscribe('agent:milestone', (event) => events.push(event.payload as Record<string, unknown>));
+    const callbacks = makeCallbacks();
+
+    const result = await new ModelFallbackExecutor({ eventBus }).execute(resolved, 'agent', callbacks.model, callbacks);
+
+    const original = { model: 'hydrafusion', source: 'task-auto' };
+    expect(result).toMatchObject({ model: available, didFallback: true, fallbackFrom: original, attempts: [] });
+    expect(callbacks.model).toHaveBeenCalledOnce();
+    expect(callbacks.model).toHaveBeenCalledWith(available);
+    expect(callbacks.platformDefault).not.toHaveBeenCalled();
+    expect(events).toContainEqual(expect.objectContaining({
+      event: 'model.resolved', model: available, source: 'fallback', fallbackFrom: original,
+    }));
+  });
+
+  it('discloses the successful alternative after runtime preview and ordinary failures', async () => {
+    const resolved = resolveAgentModel({
+      profile: 'hydrafusion', taskType: 'review', availableModels: ['hydrafusion', premium[0]!, premium[1]!],
+    });
+    const eventBus = new EventBus();
+    const events: Array<Record<string, unknown>> = [];
+    eventBus.subscribe('agent:milestone', (event) => events.push(event.payload as Record<string, unknown>));
+    const callback = vi.fn(async (model: string) => {
+      if (model !== premium[1]) throw new Error(`failed ${model}`);
+      return 'ok';
+    });
+
+    const result = await new ModelFallbackExecutor({ eventBus }).execute(resolved, 'agent', callback);
+
+    const original = { model: 'hydrafusion', source: 'task-auto' };
+    expect(result).toMatchObject({ value: 'ok', model: premium[1], didFallback: true, fallbackFrom: original });
+    expect(result.attempts.map((attempt) => attempt.model)).toEqual(['hydrafusion', premium[0]]);
+    expect(events).toContainEqual(expect.objectContaining({
+      event: 'model.resolved', model: premium[1], source: 'fallback', fallbackFrom: original,
+    }));
+  });
+
+  it('preserves ordinary availability fallback and exhausted mechanical behavior', async () => {
+    const standard = MODELS.FALLBACK_CHAINS.standard;
+    const ordinary = resolveAgentModel({ taskType: 'code', availableModels: [standard[1]!] });
+    const callbacks = makeCallbacks();
+    const executor = new ModelFallbackExecutor();
+    const result = await executor.execute(ordinary, 'ordinary', callbacks.model, callbacks);
+    expect(result).toMatchObject({ model: standard[1], didFallback: false, attempts: [] });
+    expect(result).not.toHaveProperty('fallbackFrom');
+
+    const mechanical = resolveAgentModel({ profile: 'hydrafusion', taskType: 'mechanical', availableModels: [] });
+    expect(mechanical.omitModel).toBe(true);
+    const hostResult = await executor.execute(mechanical, 'scribe', callbacks.model, callbacks);
+    expect(hostResult).toMatchObject({ model: '', omitModel: true, didFallback: false, value: 'host-selected' });
+    expect(callbacks.model).toHaveBeenCalledOnce();
+    expect(callbacks.platformDefault).toHaveBeenCalledOnce();
   });
 });
 

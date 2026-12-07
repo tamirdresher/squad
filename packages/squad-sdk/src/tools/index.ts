@@ -75,6 +75,8 @@ export interface RouteRequest {
   priority?: 'low' | 'normal' | 'high' | 'critical';
   /** Context to pass to the target session */
   context?: string;
+  /** Require confirmed Fusion; current spawn contracts cannot verify it. */
+  requireConfirmedFusion?: boolean;
 }
 
 export interface DecisionRecord {
@@ -472,10 +474,22 @@ export class ToolRegistry {
             type: 'string',
             description: 'Additional context to pass to the target session',
           },
+          requireConfirmedFusion: {
+            type: 'boolean',
+            description: 'Require a confirmed Fusion model or tier. Current spawn contracts cannot verify it and will fail before creating a session.',
+          },
         },
         required: ['targetAgent', 'task'],
       },
       handler: async (args) => {
+        if ('requireConfirmedFusion' in args && typeof args.requireConfirmedFusion !== 'boolean') {
+          return {
+            textResultForLlm: 'Invalid requireConfirmedFusion: expected a boolean.',
+            resultType: 'failure',
+            error: 'invalid-require-confirmed-fusion',
+          };
+        }
+
         // Normalize + validate target agent name (lowercase to match charter loading convention)
         const targetAgent = (args.targetAgent ?? '').trim().toLowerCase();
         if (!targetAgent) {
@@ -523,6 +537,7 @@ export class ToolRegistry {
           task: args.task,
           priority,
           context: args.context,
+          ...(args.requireConfirmedFusion === true ? { requireConfirmedFusion: true } : {}),
         };
 
         // Resolve fan-out dependencies. Without them, the SDK cannot create
@@ -560,6 +575,7 @@ export class ToolRegistry {
               task: args.task,
               priority,
               context: args.context,
+              ...(args.requireConfirmedFusion === true ? { requireConfirmedFusion: true } : {}),
             }],
             fanOutDeps,
           );
@@ -575,9 +591,17 @@ export class ToolRegistry {
           }
 
           return {
-            textResultForLlm: `Spawned session ${result.sessionId} for ${targetAgent} with priority ${priority}.`,
+            textResultForLlm:
+              `Spawned session ${result.sessionId} for ${targetAgent} with priority ${priority}.` +
+              (result.modelConfirmation === 'unverified'
+                ? ' Fusion was requested, but the selected model or tier is unconfirmed and the host may fall back.'
+                : ''),
             resultType: 'success',
-            toolTelemetry: { routeRequest, sessionId: result.sessionId },
+            toolTelemetry: {
+              routeRequest,
+              sessionId: result.sessionId,
+              ...(result.modelConfirmation ? { modelConfirmation: result.modelConfirmation } : {}),
+            },
           };
         } catch (error) {
           return {

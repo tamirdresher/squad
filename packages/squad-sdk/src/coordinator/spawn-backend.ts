@@ -2,12 +2,15 @@
  * Spawn Backend Abstraction (Issue #1377)
  *
  * Defines a thin `SpawnBackend` interface with two implementations:
- * - `TaskSpawnBackend` — spawns agents via `task` tool (CLI / VS Code)
+ * - `TaskSpawnBackend` — spawns agents via an injected session factory (CLI / VS Code)
  * - `SessionSpawnBackend` — spawns agents as sub-sessions via `create_session` (Copilot App)
  *
  * The coordinator detects which backend to use at startup via `detectSpawnBackend()`.
- * If App backend fails, it gracefully degrades to the task backend (fallback).
+ * A failed backend can fall back to the injected session factory for ordinary
+ * models; Fusion requests must not silently switch to an unverified path.
  */
+
+import { HYDRAFUSION_MODEL_ID, isHydraFusionModel } from '../config/models.js';
 
 // --- Types ---
 
@@ -26,6 +29,11 @@ export interface SpawnRequest {
   name: string;
   /** Model to use */
   model?: string;
+  /**
+   * Require host-confirmed Fusion selection. Current session factory
+   * contracts cannot provide that confirmation, so this requirement fails closed.
+   */
+  requireConfirmedFusion?: boolean;
   /** Reasoning effort override */
   reasoningEffort?: string;
   /** Context tier override (context window size) */
@@ -48,6 +56,8 @@ export interface SpawnHandle {
   success: boolean;
   /** Error message if spawn failed */
   error?: string;
+  /** Fusion was requested, but the host did not confirm the selected model/tier. */
+  modelConfirmation?: 'unverified';
 }
 
 /** Session object returned by the injected session factory */
@@ -155,7 +165,8 @@ export interface SpawnBackend {
 
 /**
  * Spawns agents via the injected session factory for CLI / VS Code contexts.
- * In prompt-only tool contexts, the coordinator LLM maps this abstraction to the `task` tool.
+ * The injected factory is not necessarily the Copilot `task` tool; in
+ * prompt-only contexts the coordinator can map this abstraction to a tool.
  */
 export class TaskSpawnBackend implements SpawnBackend {
   readonly platform: SpawnPlatform = 'cli';
@@ -171,11 +182,21 @@ export class TaskSpawnBackend implements SpawnBackend {
 
   isAvailable(): boolean {
     if (this.options.availabilityCheck) return this.options.availabilityCheck();
-    // Requires a usable session factory to map onto the `task` tool.
+    // Requires a usable injected session factory.
     return typeof this.createSession === 'function';
   }
 
   async spawn(request: SpawnRequest): Promise<SpawnHandle> {
+    if (request.requireConfirmedFusion) {
+      return {
+        id: '',
+        agentName: request.agentName,
+        platform: 'cli',
+        success: false,
+        error: 'The session factory cannot confirm a required Fusion model; no session was created. Use a host that provides confirmation or explicitly allow a best-effort request.',
+      };
+    }
+
     try {
       const session = await withTimeout(
         this.createSession({
@@ -197,6 +218,7 @@ export class TaskSpawnBackend implements SpawnBackend {
         agentName: request.agentName,
         platform: 'cli',
         success: true,
+        ...(isHydraFusionModel(request.model) ? { modelConfirmation: 'unverified' as const } : {}),
       };
     } catch (error) {
       return {
@@ -210,7 +232,7 @@ export class TaskSpawnBackend implements SpawnBackend {
   }
 
   release(_handle: SpawnHandle): void {
-    // No concurrency cap for task-backed spawns.
+    // No concurrency cap for factory-backed CLI spawns.
   }
 }
 
@@ -255,6 +277,30 @@ export class SessionSpawnBackend implements SpawnBackend {
   }
 
   async spawn(request: SpawnRequest): Promise<SpawnHandle> {
+    const model = request.model?.trim().toLowerCase();
+    if (model === `${HYDRAFUSION_MODEL_ID}-max`) {
+      return {
+        id: '',
+        agentName: request.agentName,
+        platform: 'app',
+        success: false,
+        error:
+          'HydraFusion Max cannot be selected for a Copilot App child session: its App tier identifier is unverified. ' +
+          'Choose an authorized alternative or use a backend known to support the requested tier.',
+      };
+    }
+    if (request.requireConfirmedFusion) {
+      return {
+        id: '',
+        agentName: request.agentName,
+        platform: 'app',
+        success: false,
+        error:
+          'The Copilot App does not expose confirmation of the selected Fusion tier; no child session was created. ' +
+          'Use a host that provides confirmation or explicitly allow a best-effort request.',
+      };
+    }
+
     const maxConcurrent = this.options.maxConcurrent ?? 5;
     const inFlightCount = this.activeSessionIds.size + this.pendingSpawnCount;
 
@@ -283,7 +329,8 @@ export class SessionSpawnBackend implements SpawnBackend {
           kickoff: {
             prompt: request.prompt,
             mode: this.options.mode,
-            model: request.model,
+            model: model === HYDRAFUSION_MODEL_ID ? 'auto' : request.model,
+            ...(model === HYDRAFUSION_MODEL_ID ? { auto_tier: HYDRAFUSION_MODEL_ID } : {}),
             ...(request.reasoningEffort ? { reasoning_effort: request.reasoningEffort } : {}),
             ...(request.contextTier ? { context_tier: request.contextTier } : {}),
           },
@@ -298,6 +345,7 @@ export class SessionSpawnBackend implements SpawnBackend {
         agentName: request.agentName,
         platform: 'app',
         success: true,
+        ...(model === HYDRAFUSION_MODEL_ID ? { modelConfirmation: 'unverified' as const } : {}),
       };
     } catch (error) {
       return {

@@ -44,7 +44,7 @@ Squad adjusts model selection based on your directive. By default, Squad picks f
 
 Squad routes each agent to the right model based on what they're doing — not a one-size-fits-all default. The governing principle: **quality first** — pick the tier that gives the best result for the task, so you don't pay for reruns caused by an underpowered model. Your preferences always take priority, and cost-first selection is one opt-in profile away.
 
-Every spawn shows the resolved model, where it came from (its **source**) and a short **rationale**:
+Every spawn shows the requested model, where it came from (its **source**) and a short **rationale**. A request is not proof of the actual model or tier when the host does not confirm it:
 
 ```
 📋 Scribe (claude-haiku-5.5 · task-auto) — logging session — mechanical task → fast tier
@@ -56,12 +56,12 @@ Model selection uses a layered system. First match wins:
 
 1. **User Override** — You said "use opus for this task"? That one spawn uses it. It doesn't persist or change the session model.
 2. **Persistent Config** (`.squad/config.json`) — You said "always use opus"? It's saved to disk. Every session, every agent, until you change it. Per-agent overrides (`agentModelOverrides`) take priority over the global `defaultModel`.
-3. **Session Model** — You said "use opus for this session", or picked a model for the session? Every sub-agent spawn inherits it until the session ends.
+3. **Session Model** — You said "use opus for this session", or picked a model for the session? Squad resolves that choice for each sub-agent until the session ends, subject to transport support.
 4. **Charter Preference** — The agent's charter specifies a `## Model` section with a preferred model.
 5. **Task-Aware Auto-Selection** — The coordinator checks what the agent is actually doing and picks a tier under the active [model profile](#model-profiles).
 6. **Default** — If nothing matched, the head of the standard chain (`claude-sonnet-5.5`). Under the `economy` profile, `gpt-5.6-luna`.
 
-`auto` at any layer means "no preference here" — Squad moves on to the next layer. If the chosen model is unavailable, Squad [falls back](#fallback-chains) and the source becomes `fallback`.
+`auto` at any layer means "no preference here" — Squad moves on to the next layer. Ordinary unavailable models [fall back](#fallback-chains); an explicitly required, unavailable preview choice fails rather than being silently replaced.
 
 ## Model Profiles
 
@@ -142,7 +142,7 @@ The research-preview `hydrafusion` and `hydrafusion-max` models are in the catal
 
 ## Fallback Chains
 
-If a model is unavailable (plan restriction, org policy, rate limit, deprecation), Squad silently retries with the next model in the chain:
+If an ordinary model is unavailable (plan restriction, org policy, rate limit, deprecation), Squad silently retries with the next model in the chain:
 
 ```
 Premium:  claude-opus-5.5 → gpt-6.1-sol → claude-opus-5 → gpt-6-sol → claude-opus-4.8 → gpt-5.6-sol
@@ -150,14 +150,14 @@ Standard: claude-sonnet-5.5 → gpt-5.6-terra → claude-sonnet-5 → gpt-5.5 �
 Fast:     claude-haiku-5.5 → gpt-6-luna → gpt-5.6-luna → gemini-3.8-flash → claude-haiku-4.5 → gpt-5.4-mini → gpt-5-mini
 ```
 
-Fallback only moves forward — never back toward the head of the chain, and never UP in tier — a fast task won't land on a premium model. If no candidate is left, Squad omits the model and lets the platform choose.
+Fallback only moves forward — never back toward the head of the chain, and never UP in tier — a fast task won't land on a premium model. For ordinary models, the SDK may omit the model if no candidate is left; the host's choice is host-dependent.
 
 ## User Overrides
 
 Tell the coordinator what you want:
 
 - `"use opus for this"` — one-off model for the current task (user override)
-- `"use opus for this session"` — session model, inherited by every sub-agent spawn
+- `"use opus for this session"` — session model, requested for each sub-agent where its transport supports it
 - `"always use opus"` — **persistent** preference saved to `.squad/config.json` (survives sessions)
 - `"use gpt-5.3-codex for Fenster"` — **persistent** per-agent override
 - `"switch back to automatic"` — clears persistent preference
@@ -202,7 +202,7 @@ Economy mode is also triggered automatically by the [rate limiting](rate-limitin
 
 ## HydraFusion (Research Preview)
 
-[HydraFusion](https://github.blog/changelog/2026-09-30-hydrafusion-in-vs-code-and-the-github-copilot-app/) is a GitHub Copilot model that orchestrates multiple models within a turn. It is a **research preview** and is subject to change, so Squad never uses it by default: `hydrafusion` and `hydrafusion-max` are in no fallback chain and no GA profile. Squad only passes the model ID; Copilot runs the orchestration.
+[HydraFusion](https://github.blog/changelog/2026-09-30-hydrafusion-in-vs-code-and-the-github-copilot-app/) is a GitHub Copilot research preview for multi-model orchestration. Squad never uses it by default: `hydrafusion` and `hydrafusion-max` are in no fallback chain or GA profile. Host and spawn transport determine whether a requested tier is supported and confirmed.
 
 **Requirements:** HydraFusion is available to Copilot Pro, Pro+, Business and Enterprise users. For Copilot Business and Enterprise, an administrator must enable preview features in organization or enterprise settings. Your client may also need HydraFusion turned on (for example, the HydraFusion setting in the GitHub Copilot app). See the [GitHub changelog](https://github.blog/changelog/2026-09-30-hydrafusion-in-vs-code-and-the-github-copilot-app/) for current details.
 
@@ -217,15 +217,46 @@ Economy mode is also triggered automatically by the [rate limiting](rate-limitin
 
 …or for one session: `"use the hydrafusion profile for this session"`. Architecture, research, verification, review, security and design tasks then resolve to `hydrafusion`, with the quality-first premium chain behind it. Visual work, code, docs, planning and other tasks follow `quality-first` unchanged; Scribe and mechanical ops stay on the fast tier, and reviewer gates still run.
 
-**Opt in with a model** — pick `hydrafusion` as your session model, `defaultModel`, an `agentModelOverrides` entry or a one-off override. It's honored like any explicit model, and a session model is inherited by every sub-agent spawn.
+**Opt in with a model** — pick `hydrafusion` as your session model, `defaultModel`, an `agentModelOverrides` entry or a one-off override. Squad resolves that choice, but transport support and actual selection must be checked separately.
 
 **`hydrafusion-max`** is used only when you name it explicitly (one-off override, config or session model). Squad never picks it on its own, not even under the `hydrafusion` profile.
 
-**Fallback:** if HydraFusion is unavailable (your plan, org policy, or preview features turned off), Squad falls forward to the next GA premium model — the head of the premium chain, `claude-opus-5.5` — within any cost ceiling. It never retries HydraFusion.
+### Copilot task subagents
+
+The Copilot `task` tool and App child sessions are different transports. Direct `task` calls with Fusion model IDs can fail as unavailable or appear to dispatch a different underlying model on success. A schema listing, successful call, reported override, or omitted `model` does not confirm the child tier.
+
+For task subagents, use only a user- or policy-authorized, disclosed non-Fusion alternative, or stop clearly. Native task-tier selection needs a Copilot CLI/runtime change; this Squad mitigation does not provide it. Do not move tasks to child sessions solely to use a tier mapping or bypass normal dispatch, depth, or isolation rules.
+
+### Copilot App child sessions
+
+For Fusion High, the App session backend requests `kickoff: { model: 'auto', auto_tier: 'hydrafusion' }`. This is **best effort**: the App can silently fall back and its current response does not confirm the actual tier. Report the tier as requested, not proven. For a strict requirement, fail before creating a child unless the host can confirm the tier. The App identifier for `hydrafusion-max` is unverified; Squad fails rather than guessing or mapping Max to High.
+
+### SDK sessions and fallback
+
+An injected SDK session factory is not necessarily the Copilot `task` tool and can accept Fusion IDs without the App mapping. A successful session alone does not confirm Fusion. SDK spawn requests, fan-out configs, lifecycle options, `SquadCoordinator` contexts, and SDK `squad_route` requests accept `requireConfirmedFusion: true`. Current contracts fail before creating any session because they cannot verify Fusion, even if a resolver returns another model; ordinary behavior is unchanged when the requirement is omitted. `squad_route` rejects supplied non-boolean values for this requirement. Best-effort Fusion spawn handles and results report `modelConfirmation: 'unverified'`; lifecycle handles report it in `modelResolution`, and `squad_route` discloses the uncertainty.
+
+For example, require confirmation when spawning through an existing lifecycle manager:
+
+```ts
+await lifecycle.spawnAgent({
+  agentName: 'reviewer',
+  task: 'Review the change',
+  modelOverride: 'hydrafusion',
+  requireConfirmedFusion: true,
+});
+```
+
+The opt-in profile permits a disclosed fallback to available candidates, normally in the GA premium chain. A cost ceiling can first downgrade the choice to another eligible chain; the final available alternative is also disclosed. If no permitted candidate remains, the lifecycle manager fails rather than creating a session with the model omitted, including after a preview rejection or cost-policy downgrade. The standalone resolver still reports `omitModel` with fallback provenance. `ModelFallbackExecutor` also fails closed for required preview choices and exhausted Fusion-profile chains; permitted alternatives report the original preview choice and requested model. An explicitly selected unavailable preview model fails in the lifecycle manager instead of being silently replaced. If a Fusion backend fails, fan-out does not retry through an unverified direct SDK path: it receives a model string without the provenance needed to authorize a profile fallback. In task context, stop if no authorized, known alternative exists; omitting the model is not proof of Fusion.
+
+To prohibit an explicit preview substitution in `ModelFallbackExecutor`, use `userOverride` rather than `taskModel`: `taskModel` is treated as an automatic selection and can use a permitted profile fallback. This does not confirm the runtime-selected tier.
+
+### Migrating from silent Fusion fallback
+
+An explicitly selected, unavailable preview model now fails instead of silently switching models. Choose an authorized non-Fusion model explicitly, or opt into the `hydrafusion` profile when a disclosed fallback is acceptable. The profile requests Fusion High for supported task types; it is not equivalent to explicitly requesting Max. If a profile exhausts its permitted candidates, select an available model or adjust the cost policy instead of relying on an omitted model.
 
 ## VS Code: One Session Model
 
-In VS Code, every agent runs on the single session model you pick in the Copilot model picker. Per-agent selection — task-aware tiers, profiles (including `hydrafusion`), charter preferences and per-agent overrides — applies only where Squad passes a model per spawn: the Copilot CLI and the GitHub Copilot app. To use HydraFusion for everything in VS Code, pick it in the model picker. See [VS Code](vscode.md) for details.
+In VS Code, agents use the session model selection from the Copilot model picker. Verify host support and effective-tier evidence rather than assuming a requested preview tier was used. See [VS Code](vscode.md) for details.
 
 ## Sample Prompts
 
@@ -251,7 +282,7 @@ Opt in to HydraFusion for quality-sensitive work (research preview).
 what model did Kane use for that last task?
 ```
 
-Check which model was actually used for a completed task.
+Check the reported model information for a completed task; the host may not expose the actual tier.
 
 ```
 use gpt-5.3-codex for all backend work

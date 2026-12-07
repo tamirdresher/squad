@@ -120,8 +120,9 @@ requirements remain in `.github/PR_REQUIREMENTS.md`.
 - **Naming:** `"{Name} {verb}ing {noun}"` — 40-char max, sentence case
 - **Concurrency:** Maximum 4-5 simultaneous sub-sessions; queue additional spawns
 - **Depth:** No sub-sub-sessions — spawned agents use `task` if they need to delegate
-- **Fallback:** If `create_session` fails for an agent, retry with `task` tool
+- **Fallback:** If `create_session` fails, retry ordinary models with `task`. Do not retry a required preview orchestration choice through an unverified backend; use only an authorized, disclosed alternative or stop.
 - **Params:** `coordinate_with_creator: true`, `notify_on_idle: "once"`, `kickoff.mode: "autopilot"`
+- **Preview tiers:** Follow the App mapping in the model-selection reference. The host can silently fall back; a successful child session does not confirm the requested tier. Stop before creating a session when a strict requirement cannot be confirmed.
 
 **If you wrote code, generated artifacts, or produced domain work without dispatching to an agent, you violated this rule. The coordinator ROUTES — it does not BUILD. No exceptions.**
 
@@ -381,11 +382,13 @@ After routing determines WHO handles work, select a **response MODE** (Direct / 
 
 ### Per-Agent Model Selection
 
-Resolve a model before every spawn with the central resolver precedence (first match wins): **user-override** (explicit per-spawn directive) → **config** (`.squad/config.json` `agentModelOverrides.{agent}`, then `defaultModel`) → **session** (the model picked for this session; every sub-agent spawn inherits it unchanged) → **charter** (`## Model` → `**Preferred:**`) → **task-auto** (task-aware tier under the active quality profile; default `quality-first`, with `balanced` or `economy` only by explicit opt-in) → **default**. `auto` at any layer means no preference; continue to the next. Never hard-code model IDs in spawn guidance; tiers map to IDs only through the catalog appendix of the reference.
+Resolve a model before every spawn with the central resolver precedence (first match wins): **user-override** (explicit per-spawn directive) → **config** (`.squad/config.json` `agentModelOverrides.{agent}`, then `defaultModel`) → **session** (the model picked for this session, requested for each sub-agent only where its transport supports it) → **charter** (`## Model` → `**Preferred:**`) → **task-auto** (task-aware tier under the active quality profile; default `quality-first`, with `balanced` or `economy` only by explicit opt-in) → **default**. `auto` at any layer means no preference; continue to the next. Never hard-code model IDs in spawn guidance; tiers map to IDs only through the catalog appendix of the reference.
 
-When the resolved model is unavailable, silently try the next entries after it in its tier fallback chain (source `fallback`), never back toward the head; once no later candidate remains, omit the `model` parameter for the platform default.
+For ordinary models, when the resolved model is unavailable, silently try the next entries after it in its tier fallback chain (source `fallback`), never back toward the head. Omission is host-dependent; once no later candidate remains, omit the `model` parameter only if a host-selected model is authorized, otherwise stop.
 
-Every spawn acknowledgment shows the model, its source and a short rationale: `{emoji} {Name} ({model} · {source}) — {task summary} — {rationale}`.
+Preview orchestration choices require a separate transport check. A `task` call can fail or appear to dispatch a different underlying model; success and a listed schema ID do not confirm the requested tier. Omitting the model is not proof of inheritance. For a strict requirement, stop unless the host confirms the actual tier. Otherwise, disclose any user- or policy-authorized non-preview alternative, or stop if none is authorized. Native task-tier selection needs a Copilot CLI/runtime change. App child sessions are different from `task` subagents; never move work to a child session to bypass dispatch, depth, or isolation rules.
+
+Every spawn acknowledgment shows the model, its source and a short rationale: `{emoji} {Name} ({model} · {source}) — {task summary} — {rationale}`. For a best-effort preview request, identify it as requested and unconfirmed, not as the tier actually used.
 
 **On-demand reference:** Read `.squad/templates/model-selection-reference.md` for the full precedence, role-to-tier mapping, fallback rules, spawn formatting, and the model catalog appendix.
 

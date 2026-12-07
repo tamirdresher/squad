@@ -11,7 +11,7 @@
 import type { AgentCharter } from '../agents/index.js';
 import type { EventBus } from '../client/event-bus.js';
 import type { SessionPool } from '../client/session-pool.js';
-import { VALID_CONTEXT_TIERS, VALID_REASONING_EFFORTS } from '../config/models.js';
+import { VALID_CONTEXT_TIERS, VALID_REASONING_EFFORTS, isHydraFusionModel } from '../config/models.js';
 import type { CreateSessionFn, SpawnBackend, SpawnHandle, SpawnRequest } from './spawn-backend.js';
 
 // --- Spawn Configuration ---
@@ -27,6 +27,8 @@ export interface AgentSpawnConfig {
   context?: string;
   /** Model override (skips resolution) */
   modelOverride?: string;
+  /** Require Fusion for this spawn; current contracts cannot confirm it and fail closed. */
+  requireConfirmedFusion?: boolean;
   /** Reasoning effort override */
   reasoningEffortOverride?: string;
   /** Context tier override */
@@ -44,6 +46,8 @@ export interface SpawnResult {
   status: 'success' | 'failed';
   /** Error message if failed */
   error?: string;
+  /** Fusion was requested, but the host did not confirm the selected model/tier. */
+  modelConfirmation?: 'unverified';
   /** Start time */
   startTime: Date;
   /** End time */
@@ -136,6 +140,12 @@ async function spawnSingle(
     const model = config.modelOverride
       ? config.modelOverride
       : await deps.resolveModel(charter, config.modelOverride);
+    if (config.requireConfirmedFusion) {
+      throw new Error(
+        'The spawn contract cannot confirm a required Fusion model or tier; no session was created. ' +
+        'Use a host that provides confirmation or explicitly allow a best-effort request.',
+      );
+    }
 
     // Step 2b: Resolve reasoning effort
     const rawEffort = deps.resolveReasoningEffort
@@ -180,12 +190,17 @@ async function spawnSingle(
         spawnHandle = handle;
         sessionId = handle.id;
       } else {
+        if (isHydraFusionModel(model)) {
+          throw new Error(
+            `Spawn backend '${deps.spawnBackend.platform}' failed for Fusion model '${model}': ` +
+            `${handle.error || 'spawn backend reported failure'}. ` +
+            'No unverified direct SDK fallback was attempted; choose an authorized alternative or a compatible backend.',
+          );
+        }
         // Graceful degradation (Issue #1377 follow-up): when the platform
         // backend (e.g. App sub-sessions) cannot spawn — concurrency cap,
         // unavailable tool, transient error — fall back to the direct
-        // createSession path rather than failing the agent outright. This
-        // mirrors the template contract ("if create_session fails, retry
-        // with task").
+        // createSession path rather than failing the agent outright.
         await deps.eventBus.emit({
           type: 'session.spawn_fallback',
           sessionId: undefined,
@@ -219,7 +234,11 @@ async function spawnSingle(
     await deps.eventBus.emit({
       type: 'session.created' as any,
       sessionId,
-      payload: { agentName: config.agentName, priority: config.priority || 'normal' },
+      payload: {
+        agentName: config.agentName,
+        priority: config.priority || 'normal',
+        ...(isHydraFusionModel(model) ? { modelConfirmation: 'unverified' } : {}),
+      },
       timestamp: new Date(),
     });
 
@@ -227,6 +246,7 @@ async function spawnSingle(
       agentName: config.agentName,
       sessionId,
       status: 'success',
+      ...(isHydraFusionModel(model) ? { modelConfirmation: 'unverified' as const } : {}),
       startTime,
       endTime: new Date(),
     };
@@ -252,9 +272,9 @@ async function spawnSingle(
 }
 
 /**
- * Create a session directly via the injected factory (the "task"/CLI path).
- * Used for the no-backend case and as the fallback when a platform backend
- * fails to spawn.
+ * Create a session directly via the injected SDK factory. Used for the
+ * no-backend case and, for non-Fusion models, after a backend failure. The
+ * factory is not necessarily the Copilot `task` tool.
  */
 async function spawnViaCreateSession(
   deps: FanOutDependencies,

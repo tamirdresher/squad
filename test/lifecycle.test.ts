@@ -526,13 +526,17 @@ describe('Agent Lifecycle Manager — persistent model preference + provenance (
     expect(String(resolved[0]!.rationale)).toMatch(/config\.json/);
   });
 
-  it('inherits the session model (e.g. opt-in hydrafusion) over the charter in the created session', async () => {
+  it('requests the session model (e.g. opt-in hydrafusion) over the charter', async () => {
     const handle = await manager.spawnAgent({ agentName: 'pref-agent', task: 'Work', taskType: 'code', sessionModel: 'hydrafusion' });
     expect(sessionConfigs[0]?.model, `createSession with sessionModel 'hydrafusion': ${JSON.stringify(sessionConfigs[0])}`).toBe('hydrafusion');
     expect(handle.model).toBe('hydrafusion');
     expect(handle.modelResolution?.source, `handle provenance: ${JSON.stringify(handle.modelResolution)}`).toBe('session');
+    expect(handle.modelResolution?.modelConfirmation).toBe('unverified');
+    expect(handle.modelResolution?.rationale).toMatch(/requested for this spawn/);
     const resolved = events.filter((e) => e.event === 'model.resolved');
-    expect(resolved[0], `model.resolved events: ${JSON.stringify(events)}`).toMatchObject({ model: 'hydrafusion', source: 'session' });
+    expect(resolved[0], `model.resolved events: ${JSON.stringify(events)}`).toMatchObject({
+      model: 'hydrafusion', source: 'session', modelConfirmation: 'unverified',
+    });
   });
 
   it("'auto' session model falls through to the charter", async () => {
@@ -561,6 +565,66 @@ describe('Agent Lifecycle Manager — persistent model preference + provenance (
     expect(handle.modelResolution).toMatchObject({ source: 'fallback', fallbackFrom: { model: chain[1], source: 'user-override' } });
   });
 
+  it.each([
+    { source: 'user-override', model: 'HYDRAFUSION', layer: 'override' },
+    { source: 'session', model: 'hydrafusion-max', layer: 'session' },
+    { source: 'config', model: 'hydrafusion', layer: 'config' },
+    { source: 'charter', model: 'hydrafusion-max', layer: 'charter' },
+  ])('does not replace unavailable preview model from $source before creating a session', async ({ source, model, layer }) => {
+    if (layer === 'config') await writeConfig({ defaultModel: model });
+    if (layer === 'charter') {
+      await fs.writeFile(
+        path.join(squadDir, 'agents', 'pref-agent', 'charter.md'),
+        `# Pref Agent\n\n## Identity\n\n**Name:** Pref Agent\n**Role:** Test\n\n## Model\n\n**Preferred:** ${model}\n`,
+        'utf-8',
+      );
+    }
+    const options = {
+      agentName: 'pref-agent',
+      task: 'Work',
+      ...(layer === 'override' ? { modelOverride: model } : {}),
+      ...(layer === 'session' ? { sessionModel: model } : {}),
+      unavailableModels: ['hydrafusion', 'HYDRAFUSION-MAX'],
+    };
+
+    await expect(manager.spawnAgent(options)).rejects.toThrow(
+      new RegExp(`Required preview model '${model}' \\(${source}\\).*no substitute`, 'i'),
+    );
+    expect(sessionConfigs).toEqual([]);
+    expect(events.filter((e) => e.event === 'model.resolved')).toEqual([]);
+  });
+
+  it('rejects an explicit preview missing from the live model list before session creation', async () => {
+    await expect(manager.spawnAgent({
+      agentName: 'pref-agent',
+      task: 'Work',
+      modelOverride: 'hydrafusion',
+      availableModels: [...MODELS.FALLBACK_CHAINS.premium],
+    })).rejects.toThrow(/Required preview model 'hydrafusion'.*known to be unavailable/i);
+    expect(sessionConfigs).toEqual([]);
+  });
+
+  it('rejects a strict Fusion requirement even when the SDK factory accepts that model', async () => {
+    await expect(manager.spawnAgent({
+      agentName: 'pref-agent',
+      task: 'Work',
+      modelOverride: 'hydrafusion',
+      availableModels: ['hydrafusion'],
+      requireConfirmedFusion: true,
+    })).rejects.toThrow(/cannot confirm.*no session was created/i);
+    expect(sessionConfigs).toEqual([]);
+  });
+
+  it('does not satisfy a strict Fusion requirement with a non-Fusion model', async () => {
+    await expect(manager.spawnAgent({
+      agentName: 'pref-agent',
+      task: 'Work',
+      modelOverride: 'claude-sonnet-5.5',
+      requireConfirmedFusion: true,
+    })).rejects.toThrow(/cannot confirm.*no session was created/i);
+    expect(sessionConfigs).toEqual([]);
+  });
+
   it('exhausted fallback omits the model key from the SDK session config (no undefined own property)', async () => {
     const chain = MODELS.FALLBACK_CHAINS.standard;
     const last = chain[chain.length - 1]!;
@@ -575,33 +639,21 @@ describe('Agent Lifecycle Manager — persistent model preference + provenance (
     });
   });
 
-  it('unavailable session hydrafusion under a lightweight session ceiling omits the model key instead of an over-ceiling fallback', async () => {
+  it('unavailable session hydrafusion under a lightweight ceiling fails instead of omitting the model', async () => {
     const spawn = { agentName: 'pref-agent', task: 'Work', taskType: 'code' as const, sessionModel: 'hydrafusion', sessionCostPolicy: { maxCategory: 'lightweight' as const }, unavailableModels: ['hydrafusion'] };
-    const handle = await manager.spawnAgent(spawn);
-    const config = sessionConfigs[0]!;
-    expect(
-      Object.prototype.hasOwnProperty.call(config, 'model'),
-      `spawnAgent(${JSON.stringify(spawn)}) with ceiling lightweight passed createSession model '${String(config.model)}'; no in-ceiling fallback exists, so 'model' must be omitted`,
-    ).toBe(false);
-    expect(handle.modelResolution, `handle provenance: ${JSON.stringify(handle.modelResolution)}`).toMatchObject({
-      source: 'fallback', omitModel: true, fallbackFrom: { model: 'hydrafusion', source: 'session' },
-    });
+    await expect(manager.spawnAgent(spawn)).rejects.toThrow(/Required preview model 'hydrafusion'.*no substitute/i);
+    expect(sessionConfigs).toEqual([]);
   });
 
-  it('unavailable session hydrafusion under a versatile config ceiling passes only an allowed fallback to createSession', async () => {
+  it('unavailable session hydrafusion under a versatile config ceiling does not silently select a fallback', async () => {
     const cappedManager = new AgentLifecycleManager({
       client: mockClient, teamRoot: tempDir, defaultIdleTimeout: 60_000, costPolicy: { maxCategory: 'versatile' },
     });
     try {
-      // Every versatile standard entry is unavailable; the remaining powerful entries must be skipped, so the model is omitted.
       const unavailable = ['hydrafusion', 'claude-sonnet-5.5', 'gpt-5.6-terra', 'claude-sonnet-5'];
       const spawn = { agentName: 'pref-agent', task: 'Work', taskType: 'code' as const, sessionModel: 'hydrafusion', unavailableModels: unavailable };
-      const handle = await cappedManager.spawnAgent(spawn);
-      expect(
-        Object.prototype.hasOwnProperty.call(sessionConfigs[0] ?? {}, 'model'),
-        `spawnAgent(${JSON.stringify(spawn)}) with config ceiling versatile passed createSession model '${String(sessionConfigs[0]?.model)}'; powerful 'gpt-5.5' must be skipped`,
-      ).toBe(false);
-      expect(handle.modelResolution).toMatchObject({ source: 'fallback', omitModel: true, fallbackFrom: { model: 'hydrafusion', source: 'session' } });
+      await expect(cappedManager.spawnAgent(spawn)).rejects.toThrow(/Required preview model 'hydrafusion'.*no substitute/i);
+      expect(sessionConfigs).toEqual([]);
     } finally {
       await cappedManager.shutdown();
     }

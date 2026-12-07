@@ -440,6 +440,12 @@ export const MODEL_CATALOG: ModelInfo[] = [
 /** Opt-in preview model the `hydrafusion` profile puts first for quality-sensitive work (#2014). */
 export const HYDRAFUSION_MODEL_ID = 'hydrafusion';
 
+/** True for either explicitly named Fusion tier, ignoring case and whitespace. */
+export function isHydraFusionModel(id: string | undefined): boolean {
+  const key = id?.trim().toLowerCase();
+  return key === HYDRAFUSION_MODEL_ID || key === `${HYDRAFUSION_MODEL_ID}-max`;
+}
+
 /** True when `id` is a research-preview, opt-in-only {@link MODEL_CATALOG} entry. */
 export function isPreviewModel(id: string): boolean {
   const key = id.trim().toLowerCase();

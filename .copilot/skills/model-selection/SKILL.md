@@ -53,7 +53,9 @@ Check these layers in order — first match wins:
 
 ### Fallback Chains
 
-If a spawn fails because the selected model is unavailable (plan restriction, org policy, rate limit, deprecation, or any other reason), silently retry with the next model in the chain. Do NOT tell the user about fallback attempts. Maximum 3 retries before using the platform default fallback.
+If an ordinary model is unavailable (plan restriction, org policy, rate limit, deprecation, or any other reason), silently retry with the next model in the chain. Do NOT tell the user about ordinary fallback attempts. After at most 3 retries, omit the model only if a host-selected model is authorized.
+
+**Preview orchestration exception:** A Copilot `task` call requesting `hydrafusion` or `hydrafusion-max` can fail or appear to dispatch a different underlying model despite success. The schema, override, success status and an omitted `model` do not confirm the effective tier. Use only a user- or policy-authorized, disclosed non-Fusion alternative, or stop. Native task-tier selection needs a Copilot CLI/runtime change. App child sessions differ: Fusion High can be requested with `kickoff: { model: 'auto', auto_tier: 'hydrafusion' }`, but the host can silently fall back and does not currently confirm the tier. Stop before spawning if confirmation is strictly required; the App Max identifier is unverified and must not be guessed or mapped to High. Do not move work to child sessions to bypass dispatch, depth or isolation rules.
 
 ```
 Premium:  gpt-5.6-sol → claude-opus-5 → claude-opus-4.8 → claude-opus-4.7 → claude-opus-4.6 → claude-sonnet-4.6 → (omit model param)
@@ -61,16 +63,16 @@ Standard: gpt-5.6-terra → claude-sonnet-5 → claude-sonnet-4.6 → gpt-5.5 �
 Fast:     gpt-5.6-luna → claude-haiku-4.5 → gpt-5.4-mini → gpt-5-mini → (omit model param)
 ```
 
-`(omit model param)` = call the `task` tool WITHOUT the `model` parameter. The platform uses its built-in default. This is the platform default fallback — it lets the platform choose the model.
+`(omit model param)` = call the `task` tool WITHOUT the `model` parameter. Omitting `model` is host-dependent and does not confirm the selected model, tier, inheritance, or cost ceiling; the host may inherit a choice or select a default.
 
 **Fallback rules:**
-- If the user specified a provider ("use Claude"), fall back within that provider only before using the platform default fallback
+- If the user specified a provider ("use Claude"), fall back within that provider only before an authorized host-dependent omission
 - Never fall back UP in tier — a fast/cheap task should not land on a premium model
-- Log fallbacks to the orchestration log for debugging, but never surface to the user unless asked
+- Log ordinary fallbacks for debugging without surfacing retries unless asked; preview alternatives must always be disclosed
 
 ### Passing the Model to Spawns
 
-Pass the resolved model as the `model` parameter on every `task` tool call:
+For an ordinary supported model, pass the resolved model as the `model` parameter on the `task` tool call. Preview orchestration choices follow the exception above:
 
 ```
 agent_type: "general-purpose"
@@ -81,13 +83,11 @@ prompt: |
   ...
 ```
 
-Only set `model` when it differs from the platform default (`claude-sonnet-4.6`). If the resolved model IS `claude-sonnet-4.6`, you MAY omit the `model` parameter — the platform uses it as default.
-
-If you've exhausted the fallback chain and reached the platform default fallback, omit the `model` parameter entirely.
+If the ordinary fallback chain is exhausted, omit `model` only when an unspecified host-selected model is authorized; otherwise stop. Never omit the model when a Fusion-profile fallback has no permitted candidate.
 
 ### Spawn Output Format
 
-When spawning, include the model in your acknowledgment:
+When spawning, include the requested model in your acknowledgment; label an unconfirmed preview request as unconfirmed:
 
 ```
 🔧 Agent Alpha (claude-sonnet-5) — refactoring auth module
@@ -135,7 +135,7 @@ Include tier annotation only when the model was bumped or a specialist was chose
 ## Anti-Patterns
 
 - ❌ Falling back UP in tier (fast task landing on premium model)
-- ❌ Telling the user about fallback attempts ("Opus failed, trying Sonnet")
+- ❌ Telling the user about ordinary fallback attempts ("Opus failed, trying Sonnet"); preview alternatives must be disclosed
 - ❌ Bumping Scribe or mechanical ops agents to higher tiers
 - ❌ Using premium models for documentation or planning tasks
 - ❌ Applying multiple complexity adjustments (cascading bumps)

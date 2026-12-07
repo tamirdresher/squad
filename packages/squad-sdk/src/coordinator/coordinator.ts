@@ -241,6 +241,7 @@ export class SquadCoordinator {
       task: message,
       priority: routing.confidence === 'high' ? 'normal' : 'low',
       context: context.metadata ? JSON.stringify(context.metadata) : undefined,
+      ...(context.requireConfirmedFusion ? { requireConfirmedFusion: true } : {}),
     }));
   }
 

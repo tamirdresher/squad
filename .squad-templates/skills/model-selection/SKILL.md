@@ -13,7 +13,7 @@ source: "extracted"
 ## SCOPE
 
 ✅ THIS SKILL PRODUCES:
-- A resolved `model` parameter for every `task` tool call
+- A transport-appropriate model request or an explicit stop for each spawn
 - Persistent model preferences in `.squad/config.json`
 - Spawn acknowledgments that include the resolved model
 
@@ -26,12 +26,13 @@ source: "extracted"
 
 Squad supports a curated model catalog across three tiers (premium, standard, fast). The coordinator must select the right model for each agent spawn. Users can set persistent preferences that survive across sessions.
 
-## 5-Layer Model Resolution Hierarchy
+## Model Resolution Hierarchy
 
 Resolution is **first-match-wins** — the highest layer with a value wins.
 
 | Layer | Name | Source | Persistence |
 |-------|------|--------|-------------|
+| **0** | Per-Spawn Override | Explicit model for the current spawn | One spawn |
 | **0a** | Per-Agent Config | `.squad/config.json` → `agentModelOverrides.{name}` | Persistent (survives sessions) |
 | **0b** | Global Config | `.squad/config.json` → `defaultModel` | Persistent (survives sessions) |
 | **1** | Session Directive | User said "use X" in current session | Session-only |
@@ -39,7 +40,7 @@ Resolution is **first-match-wins** — the highest layer with a value wins.
 | **3** | Task-Aware Auto | Task type → tier under the active quality profile (default `quality-first`) | Computed per-spawn |
 | **4** | Default | Head of the standard chain (`claude-sonnet-5.5`); `gpt-5.6-luna` under the `economy` profile | Hardcoded fallback |
 
-**Key principle:** Layer 0 (persistent config) beats everything. If the user said "always use opus" and it was saved to config.json, every agent gets opus regardless of role or task type. This is intentional — the user explicitly chose quality over cost.
+**Key principle:** A per-spawn override wins; persistent config then beats session and charter preferences. A preference is not proof that a particular transport can honor it.
 
 ## AGENT WORKFLOW
 
@@ -52,19 +53,20 @@ Resolution is **first-match-wins** — the highest layer with a value wins.
 
 ### On Every Agent Spawn
 
-1. CHECK Layer 0a: Is there an `agentModelOverrides.{agentName}` in config.json? → Use it.
-2. CHECK Layer 0b: Is there a `defaultModel` in config.json? → Use it.
-3. CHECK Layer 1: Did the user give a session directive? → Use it.
-4. CHECK Layer 2: Does the agent's charter have a `## Model` section? → Use it.
-5. CHECK Layer 3: Determine task type and use the head of its tier chain for the active profile (`quality-first` unless the session or `.squad/config.json` `modelProfile` says `balanced` or `economy`, or `economyMode` is on):
+1. CHECK Layer 0: Did the user specify a model for this spawn? → Use it.
+2. CHECK Layer 0a: Is there an `agentModelOverrides.{agentName}` in config.json? → Use it.
+3. CHECK Layer 0b: Is there a `defaultModel` in config.json? → Use it.
+4. CHECK Layer 1: Did the user give a session directive? → Use it.
+5. CHECK Layer 2: Does the agent's charter have a `## Model` section? → Use it.
+6. CHECK Layer 3: Determine task type and use the head of its tier chain for the active profile (`quality-first` unless the session or `.squad/config.json` `modelProfile` says `balanced` or `economy`, or `economyMode` is on):
 - Architecture, research, verification, reviewer gates, security, design, visual → premium (`claude-opus-5.5`); `balanced` and `economy` move research down
 - Code (implementation, tests, refactoring, bug fixes), prompts, agent designs → standard (`claude-sonnet-5.5`)
 - Docs, writing, planning, triage → standard under `quality-first`; fast under `economy` (and planning under `balanced`)
 - Mechanical (Scribe, git, release, changelogs, version bumps) → fast (`claude-haiku-5.5`)
 - `economy` then applies the economy map (premium → standard, standard → `gpt-5.6-luna`) and says so in the rationale
 - `hydrafusion` (opt-in only) sends architecture, research, verification, reviewer gates, security and design to `hydrafusion`, then the premium chain; everything else (including visual and Scribe) follows `quality-first`
-6. FALLBACK Layer 4: head of the standard chain; `gpt-5.6-luna` under `economy`
-7. INCLUDE model in spawn acknowledgment: `🔧 {Name} ({resolved_model}) — {task}`
+7. FALLBACK Layer 4: head of the standard chain; `gpt-5.6-luna` under `economy`
+8. CHECK transport support and INCLUDE the requested model in the acknowledgment; label an unconfirmed preview request as unconfirmed.
 
 ### When User Sets a Preference
 
@@ -89,13 +91,16 @@ A profile never replaces an explicit model (config, session, charter or per-spaw
 
 ### HydraFusion (research preview, opt-in)
 
-`hydrafusion` and `hydrafusion-max` are GitHub multi-model orchestration models in research preview. They may be unavailable, for example in corporate environments where preview models are turned off, so Squad never uses them by default: they are in no fallback chain, no GA profile and no example. The runtime runs the orchestration; Squad only passes the model ID.
+`hydrafusion` and `hydrafusion-max` are GitHub multi-model orchestration choices in research preview. They may be unavailable, for example in corporate environments where preview models are turned off, so Squad never uses them by default: they are in no fallback chain, no GA profile and no example. Support and tier selection depend on the host and transport.
 
-- **Opt in:** `modelProfile: "hydrafusion"` (or "use the hydrafusion profile for this session"), or pick `hydrafusion` as the session model, `defaultModel`, an `agentModelOverrides` entry or a per-spawn model. A session model is inherited by every sub-agent spawn.
+- **Opt in:** `modelProfile: "hydrafusion"` (or "use the hydrafusion profile for this session"), or pick `hydrafusion` as the session model, `defaultModel`, an `agentModelOverrides` entry or a per-spawn model. Resolution selects it, but a sub-agent transport may not honor it.
 - **`hydrafusion-max`:** only when named explicitly by ID. Never chosen implicitly, even under the `hydrafusion` profile.
-- **Fallback:** when `hydrafusion` is unavailable, fall forward to the head of the premium chain; never back, never over the cost ceiling; omit the model if nothing in the ceiling is left.
+- **Copilot `task`:** Direct Fusion model IDs can fail as unavailable or appear to dispatch a different underlying model even on success. A schema listing, successful call or reported override does not confirm the effective tier, and omitting `model` is not proof of inheritance. For task subagents, use only a user- or policy-authorized, disclosed non-Fusion alternative, or stop. Native task-tier selection needs a Copilot CLI/runtime change.
+- **Copilot App child session:** Request Fusion High with `kickoff: { model: 'auto', auto_tier: 'hydrafusion' }`. This is best effort: the host may fall back and the current response does not confirm the tier. If Fusion is strictly required, stop unless the host can confirm it. The App identifier for Max is unverified; do not map it to High or guess. Do not move task work to child sessions to evade normal dispatch, depth or isolation rules.
+- **SDK factories:** Generic SDK session factories are not necessarily the Copilot `task` tool. Set `requireConfirmedFusion: true` for a strict SDK spawn, coordinator context or `squad_route` request; current contracts fail before creation even if resolution returns another model, because they cannot confirm Fusion. Best-effort Fusion results report `modelConfirmation: 'unverified'`, and `squad_route` discloses the uncertainty.
+- **Fallback:** The opt-in profile permits a disclosed premium-chain fallback within the cost policy. A cost ceiling can first downgrade to another eligible chain; disclose the final available alternative. If no permitted candidate remains, the lifecycle manager fails rather than omitting the model. An explicitly selected unavailable preview model also fails there. Never retry a failed Fusion backend through an unverified direct SDK path. In task context, stop if there is no authorized, known alternative.
 - **Unchanged:** Scribe and mechanical ops stay fast; reviewer gates still run.
-- **VS Code** uses the single session model for every agent; per-agent selection applies where Squad passes a model per spawn (Copilot CLI and app).
+- **VS Code** uses session model selection for its agents; do not assume the selected tier is confirmed without host evidence.
 
 ### When User Clears a Preference
 
@@ -106,11 +111,11 @@ A profile never replaces an explicit model (config, session, charter or per-spaw
 
 ### STOP
 
-After resolving the model and including it in the spawn template, this skill is done. Do NOT:
+After resolving the model, checking the transport, and selecting an authorized request or stopping, this skill is done. Do NOT:
 - Generate model comparison reports
 - Run benchmarks or speed tests
 - Create new config files (only modify existing `.squad/config.json`)
-- Change the model after spawn (fallback chains handle runtime failures)
+- Change the model after spawn (ordinary fallback chains handle runtime failures; preview choices follow the rules above)
 
 ## Config Schema
 
@@ -135,7 +140,7 @@ After resolving the model and including it in the spawn template, this skill is 
 
 ## Fallback Chains
 
-If a model is unavailable (rate limit, plan restriction), retry within the same tier:
+If an ordinary model is unavailable (rate limit, plan restriction), retry within the same tier:
 
 ```
 Premium:  claude-opus-5.5 → gpt-6.1-sol → claude-opus-5 → gpt-6-sol → claude-opus-4.8 → gpt-5.6-sol → (omit model param)

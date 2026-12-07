@@ -310,6 +310,7 @@ describe('spawns through AgentLifecycleManager.createSession (#2014)', () => {
     const premiumNext = MODELS.FALLBACK_CHAINS.premium[0];
     let warnings: string[];
     let notices: Array<Record<string, unknown>>;
+    let policyNotices: Array<Record<string, unknown>>;
 
     function rejectingClient(rejected: string): SquadClientWithPool {
       return {
@@ -325,6 +326,7 @@ describe('spawns through AgentLifecycleManager.createSession (#2014)', () => {
     beforeEach(async () => {
       warnings = [];
       notices = [];
+      policyNotices = [];
       vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => { warnings.push(args.map(String).join(' ')); });
       await fs.writeFile(path.join(squadDir, 'config.json'), JSON.stringify({ version: 1, modelProfile: HF }), 'utf-8');
     });
@@ -334,6 +336,7 @@ describe('spawns through AgentLifecycleManager.createSession (#2014)', () => {
       const eventBus = new EventBus();
       eventBus.subscribe('agent:milestone', (event) => {
         if ((event.payload as Record<string, unknown>)?.event === 'model.unavailable') notices.push(event.payload as Record<string, unknown>);
+        if ((event.payload as Record<string, unknown>)?.event === 'model.policy') policyNotices.push(event.payload as Record<string, unknown>);
       });
       manager = new AgentLifecycleManager({ client, teamRoot: tempDir, defaultIdleTimeout: 60_000, eventBus });
       return manager;
@@ -365,6 +368,81 @@ describe('spawns through AgentLifecycleManager.createSession (#2014)', () => {
       expect(notices, label).toHaveLength(1);
     });
 
+    it.each([
+      { name: 'initial availability', sessionCostPolicy: undefined },
+      { name: 'cost-ceiling downgrade', sessionCostPolicy: { maxCategory: 'versatile' as const } },
+    ])('fails before session creation when $name exhausts Fusion-profile candidates', async ({ sessionCostPolicy }) => {
+      const availableModels = ['unrelated-model'];
+      const resolved = resolveAgentModel({ profile: HF, taskType: 'review', availableModels, sessionCostPolicy });
+      expect(resolved.omitModel).toBe(true);
+      expect(resolved.fallbackFrom?.source).toBe('task-auto');
+      if (sessionCostPolicy) {
+        expect(resolved.policy).toMatchObject({ action: 'downgraded-to-ceiling', originalModel: HF });
+        expect(resolved.fallbackFrom?.model).not.toBe(HF);
+      } else {
+        expect(resolved.fallbackFrom?.model).toBe(HF);
+      }
+
+      const m = await managerWith(rejectingClient(HF));
+      await expect(m.spawnAgent({
+        agentName: 'auto-agent', task: 'Review', taskType: 'review', availableModels, sessionCostPolicy,
+      })).rejects.toThrow(/no available.*fallback.*hydrafusion profile/i);
+      expect(sessionConfigs).toEqual([]);
+      expect(notices).toEqual([]);
+    });
+
+    it('does not create an unnamed retry when preview rejection exhausts profile candidates', async () => {
+      const m = await managerWith(rejectingClient(HF));
+      await expect(m.spawnAgent({
+        agentName: 'auto-agent', task: 'Review', taskType: 'review', availableModels: [HF],
+      })).rejects.toThrow(/no available.*fallback.*hydrafusion profile/i);
+      expect(sessionConfigs.map((config) => config.model)).toEqual([HF]);
+      expect(notices).toEqual([]);
+    });
+
+    it('reuses one-shot availability lists to select a disclosed permitted alternative after rejection', async () => {
+      const permitted = MODELS.FALLBACK_CHAINS.premium[1]!;
+      function* availableModels() {
+        yield HF;
+        yield premiumNext;
+        yield permitted;
+      }
+      function* unavailableModels() {
+        yield premiumNext;
+      }
+      const m = await managerWith(rejectingClient(HF));
+      const handle = await m.spawnAgent({
+        agentName: 'auto-agent',
+        task: 'Review',
+        taskType: 'review',
+        availableModels: availableModels(),
+        unavailableModels: unavailableModels(),
+      });
+
+      expect(sessionConfigs.map((config) => config.model)).toEqual([HF, permitted]);
+      expect(handle.model).toBe(permitted);
+      expect(notices).toEqual([expect.objectContaining({ model: HF, replacement: permitted })]);
+      expect(warnings.some((warning) => warning.includes(permitted))).toBe(true);
+    });
+
+    it('discloses the actual available alternative after a Fusion cost downgrade', async () => {
+      const sessionCostPolicy = { maxCategory: 'versatile' as const };
+      const policyChoice = resolveAgentModel({ profile: HF, taskType: 'review', sessionCostPolicy });
+      const available = policyChoice.fallbackChain[1]!;
+      expect(available).toBeDefined();
+      expect(available).not.toBe(policyChoice.model);
+
+      const m = await managerWith(rejectingClient(HF));
+      const handle = await m.spawnAgent({
+        agentName: 'auto-agent', task: 'Review', taskType: 'review', sessionCostPolicy, availableModels: [available],
+      });
+
+      expect(sessionConfigs.map((config) => config.model)).toEqual([available]);
+      expect(handle.model).toBe(available);
+      expect(warnings.some((warning) => warning.includes(HF) && warning.includes(available))).toBe(true);
+      expect(policyNotices).toEqual([expect.objectContaining({ warning: expect.stringContaining(available) })]);
+    });
+
     it('an explicit model rejected by createSession still fails the spawn (no silent swap)', async () => {
       const m = await managerWith(rejectingClient(HF_MAX));
       await expect(
@@ -375,7 +453,7 @@ describe('spawns through AgentLifecycleManager.createSession (#2014)', () => {
     });
   });
 
-  it('a session model of hydrafusion is inherited by every spawn, including Scribe', async () => {
+  it('requests a session model of hydrafusion for every spawn, including Scribe', async () => {
     const lead = await manager.spawnAgent({ agentName: 'auto-agent', task: 'Review', taskType: 'review', sessionModel: HF });
     const scribe = await manager.spawnAgent({ agentName: 'scribe', task: 'Log', taskType: 'mechanical', sessionModel: HF });
     expect(sessionConfigs[0]?.model, `createSession for review with sessionModel '${HF}': ${JSON.stringify(sessionConfigs[0])}`).toBe(HF);
@@ -397,9 +475,32 @@ describe('spawns through AgentLifecycleManager.createSession (#2014)', () => {
   it('session profile hydrafusion with hydrafusion absent from the live catalog dispatches the premium chain head', async () => {
     const live = [...MODELS.FALLBACK_CHAINS.premium];
     const handle = await manager.spawnAgent({
-      agentName: 'auto-agent', task: 'Architect', taskType: 'architecture', sessionProfile: HF as never, availableModels: live,
+      agentName: 'auto-agent', task: 'Architect', taskType: 'architecture', sessionProfile: HF, availableModels: live,
     });
     expect(sessionConfigs[0]?.model, `createSession with live ${JSON.stringify(live)}: ${JSON.stringify(sessionConfigs[0])}`).toBe(live[0]);
     expect(handle.modelResolution?.fallbackFrom, JSON.stringify(handle.modelResolution)).toEqual({ model: HF, source: 'task-auto' });
+  });
+
+  it('does not use a profile fallback when confirmed Fusion was explicitly required', async () => {
+    await expect(manager.spawnAgent({
+      agentName: 'auto-agent',
+      task: 'Architect',
+      taskType: 'architecture',
+      sessionProfile: HF,
+      availableModels: [...MODELS.FALLBACK_CHAINS.premium],
+      requireConfirmedFusion: true,
+    })).rejects.toThrow(/cannot confirm.*no session was created/i);
+    expect(sessionConfigs).toEqual([]);
+  });
+
+  it('preserves ordinary exhausted fallback for non-Fusion work under the Fusion profile', async () => {
+    const handle = await manager.spawnAgent({
+      agentName: 'scribe', task: 'Log', taskType: 'mechanical', sessionProfile: HF, availableModels: [],
+    });
+
+    expect(sessionConfigs).toHaveLength(1);
+    expect(sessionConfigs[0]).not.toHaveProperty('model');
+    expect(handle.modelResolution).toMatchObject({ source: 'fallback', omitModel: true });
+    expect(handle.modelResolution?.fallbackFrom?.model).not.toBe(HF);
   });
 });

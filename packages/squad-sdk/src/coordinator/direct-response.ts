@@ -28,6 +28,8 @@ export interface CoordinatorContext {
   activeAgents?: string[];
   /** User-provided metadata */
   metadata?: Record<string, unknown>;
+  /** Require confirmed Fusion for spawned agents; current spawn contracts cannot verify it. */
+  requireConfirmedFusion?: boolean;
 }
 
 /**

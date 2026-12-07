@@ -12,6 +12,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   spawnParallel,
   aggregateSessionEvents,
+  SessionSpawnBackend,
   type AgentSpawnConfig,
   type SpawnResult,
   type FanOutDependencies,
@@ -274,6 +275,135 @@ describe('spawnParallel', () => {
     expect(sessionPool.size).toBe(1);
     expect(fallbackEvents).toHaveLength(1);
     expect(fallbackEvents[0].payload).toMatchObject({ agentName: 'fenster', from: 'app' });
+  });
+
+  it.each([
+    { model: 'hydrafusion', override: true },
+    { model: ' HYDRAFUSION-MAX ', override: true },
+    { model: 'hydrafusion', override: false },
+  ])('does not retry the direct SDK factory after a Fusion backend failure: $model', async ({ model, override }) => {
+    const spawn = vi.fn(async (request: any) => ({
+      id: '',
+      agentName: request.agentName,
+      platform: 'app' as const,
+      success: false,
+      error: 'Backend could not start the session',
+    }));
+    mockDeps.spawnBackend = {
+      platform: 'app',
+      isAvailable: vi.fn(() => true),
+      spawn,
+      release: vi.fn(),
+    };
+    if (!override) mockDeps.resolveModel = vi.fn(async () => model);
+    const fallbackEvents: any[] = [];
+    const errors: any[] = [];
+    eventBus.on('session.spawn_fallback', (event) => fallbackEvents.push(event));
+    eventBus.on('session.error', (event) => errors.push(event));
+
+    const [result] = await spawnParallel([{
+      agentName: 'fenster',
+      task: 'Investigate',
+      ...(override ? { modelOverride: model } : {}),
+    }], mockDeps);
+
+    expect(result.status).toBe('failed');
+    expect(result.error).toMatch(/Backend could not start.*No unverified direct SDK fallback was attempted/i);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(mockDeps.createSession).not.toHaveBeenCalled();
+    expect(sessionPool.size).toBe(0);
+    expect(fallbackEvents).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+  });
+
+  it('allows generic SDK Fusion sessions without claiming the selected model is confirmed', async () => {
+    const created: any[] = [];
+    eventBus.on('session.created', (event) => created.push(event));
+    const [result] = await spawnParallel([
+      { agentName: 'fenster', task: 'Investigate', modelOverride: 'hydrafusion' },
+    ], mockDeps);
+
+    expect(result).toMatchObject({ status: 'success', modelConfirmation: 'unverified' });
+    expect(mockDeps.createSession).toHaveBeenCalledExactlyOnceWith({
+      model: 'hydrafusion',
+      clientName: 'squad-agent-fenster',
+    });
+    expect(created[0].payload).toMatchObject({ modelConfirmation: 'unverified' });
+  });
+
+  it('propagates an unconfirmed App Fusion request through the real backend', async () => {
+    const createChild = vi.fn(async () => ({
+      sessionId: 'app-fusion',
+      sendMessage: vi.fn(async () => undefined),
+    }));
+    mockDeps.spawnBackend = new SessionSpawnBackend(createChild, { projectId: 'project-123' });
+
+    const [result] = await spawnParallel([{
+      agentName: 'fenster',
+      task: 'Investigate',
+      modelOverride: 'hydrafusion',
+      reasoningEffortOverride: 'high',
+      contextTierOverride: 'long_context',
+    }], mockDeps);
+
+    expect(result).toMatchObject({
+      status: 'success',
+      sessionId: 'app-fusion',
+      modelConfirmation: 'unverified',
+    });
+    expect(createChild).toHaveBeenCalledExactlyOnceWith({
+      name: 'fenster: Investigate',
+      coordinate_with_creator: true,
+      notify_on_idle: 'once',
+      project_id: 'project-123',
+      kickoff: {
+        prompt: '\n**Task:**\nInvestigate',
+        mode: 'autopilot',
+        model: 'auto',
+        auto_tier: 'hydrafusion',
+        reasoning_effort: 'high',
+        context_tier: 'long_context',
+      },
+    });
+    expect(mockDeps.createSession).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('rejects strict Fusion before invoking a backend or direct factory (backend=%s)', async (useBackend) => {
+    const spawn = vi.fn();
+    if (useBackend) {
+      mockDeps.spawnBackend = {
+        platform: 'app',
+        isAvailable: vi.fn(() => true),
+        spawn,
+        release: vi.fn(),
+      };
+    }
+    const [result] = await spawnParallel([{
+      agentName: 'fenster',
+      task: 'Investigate',
+      modelOverride: 'hydrafusion',
+      requireConfirmedFusion: true,
+    }], mockDeps);
+
+    expect(result.status).toBe('failed');
+    expect(result.error).toMatch(/cannot confirm.*no session was created/i);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(mockDeps.createSession).not.toHaveBeenCalled();
+    expect(sessionPool.size).toBe(0);
+  });
+
+  it('rejects a strict Fusion requirement when the resolver returns a non-Fusion model', async () => {
+    mockDeps.resolveModel = vi.fn(async () => 'claude-sonnet-5.5');
+    const [result] = await spawnParallel([{
+      agentName: 'fenster',
+      task: 'Investigate',
+      requireConfirmedFusion: true,
+    }], mockDeps);
+
+    expect(result.status).toBe('failed');
+    expect(result.error).toMatch(/cannot confirm.*no session was created/i);
+    expect(mockDeps.createSession).not.toHaveBeenCalled();
+    expect(sessionPool.size).toBe(0);
   });
 
   it('releases backend concurrency when a spawned session reports completed', async () => {

@@ -56,7 +56,7 @@ export type ModelTier = 'premium' | 'standard' | 'fast';
  * Source of the model resolution, in precedence order:
  * - `user-override`: explicit per-spawn directive ("use X for this task")
  * - `config`: persistent `.squad/config.json` override (per-agent or `defaultModel`)
- * - `session`: model picked for the session; inherited by every sub-agent spawn
+ * - `session`: model picked for the session and requested for sub-agent spawns
  * - `charter`: the agent charter's `## Model` → `**Preferred:**` value (not `auto`)
  * - `task-auto`: task-aware auto-selection
  * - `default`: nothing else matched
@@ -97,8 +97,8 @@ export interface ModelResolutionOptions {
   configModel?: string;
   /**
    * Model picked for the current session (by the user or the session itself).
-   * Passed unchanged to every sub-agent spawn so it is inherited with source
-   * `session`. Any model id passes through, including opt-in or preview ids.
+   * When selected by precedence, it is requested with source `session`.
+   * The host may not honor the request, including for opt-in or preview ids.
    */
   sessionModel?: string;
   /** Model preference from agent's charter (## Model section) */
@@ -174,8 +174,8 @@ export interface ResolvedModel {
   /** Model and source that were preferred before an availability fallback. */
   fallbackFrom?: { model: string; source: ModelResolutionSource };
   /**
-   * True when every fallback candidate was unavailable: omit the `model`
-   * parameter so the platform picks its default. `model` is then empty.
+   * True when every fallback candidate was unavailable. `model` is then
+   * empty; omission is host-dependent and must be authorized by the caller.
    */
   omitModel?: boolean;
 }
@@ -330,7 +330,7 @@ function resolveBaseModel(options: ModelResolutionOptions, profile: ModelSelecti
   }
 
   if (isModelPreference(sessionModel)) {
-    return explicitModel(sessionModel, 'session', `session model '${sessionModel}' inherited by this spawn`);
+    return explicitModel(sessionModel, 'session', `session model '${sessionModel}' requested for this spawn`);
   }
 
   if (isModelPreference(charterPreference)) {
@@ -369,8 +369,8 @@ function resolveBaseModel(options: ModelResolutionOptions, profile: ModelSelecti
  * toward the head); a model not in its chain searches the chain from the
  * head. Under an active cost ceiling, catalog-known candidates above the
  * ceiling are skipped: an automatic fallback is never an explicit opt-in.
- * When no candidate remains, signal that the `model` parameter should be
- * omitted so the platform default applies.
+ * When no candidate remains, signal that the `model` parameter may be
+ * omitted if a host-selected model is authorized.
  */
 function applyAvailabilityFallback(
   resolved: ResolvedModel,
@@ -410,7 +410,7 @@ function applyAvailabilityFallback(
     fallbackChain: [],
     fallbackFrom,
     omitModel: true,
-    rationale: `'${resolved.model}' (${resolved.source}) unavailable and no later fallback-chain candidate is available${ceilingNote}; omit the model parameter for the platform default`,
+    rationale: `'${resolved.model}' (${resolved.source}) unavailable and no later fallback-chain candidate is available${ceilingNote}; the model parameter may be omitted if a host-selected model is authorized`,
   };
 }
 
@@ -787,12 +787,14 @@ export interface FallbackAttempt {
 
 export interface FallbackResult<T> {
   value: T;
-  /** Model that succeeded; empty when the platform default was used. */
+  /** Model requested successfully; empty when the request omitted its model. */
   model: string;
   tier: ModelTier;
   attempts: FallbackAttempt[];
   didFallback: boolean;
-  /** True when the request ran without a `model` parameter (platform default). */
+  /** Original preview choice when a permitted Fusion-profile alternative was requested. */
+  fallbackFrom?: { model: string; source: ModelResolutionSource };
+  /** True when the request ran without a `model` parameter; the host chooses its behavior. */
   omitModel?: boolean;
 }
 
@@ -804,13 +806,17 @@ export interface FallbackExecutorConfig {
 /** Per-call options for {@link ModelFallbackExecutor.execute}. */
 export interface FallbackExecuteOptions<T> {
   /**
-   * Runs the request without a `model` parameter so the platform picks its
-   * default. Called instead of the model callback when the resolution has
-   * `omitModel` (every fallback candidate was unavailable).
+   * Runs the request without a `model` parameter; the host's choice is
+   * host-dependent. Called instead of the model callback when omission is
+   * permitted and the resolution has `omitModel`.
    */
   platformDefault?: () => Promise<T>;
 }
 
+/**
+ * Execute a resolved chain without silently replacing a required preview.
+ * Permitted Fusion-profile alternatives report their original choice.
+ */
 export class ModelFallbackExecutor {
   private allowCrossTier: boolean;
   private eventBus?: EventBus;
@@ -832,7 +838,37 @@ export class ModelFallbackExecutor {
     const economyAutoResolution =
       resolved.profile === 'economy' &&
       isAutomaticModelResolution(resolved);
+    const fusionChoice = fusionProfileChoice(resolved);
+    const preferred = resolved.fallbackFrom;
+    if (
+      preferred &&
+      isPreviewModel(preferred.model) &&
+      (!fusionChoice || !sameModel(preferred.model, fusionChoice.model))
+    ) {
+      throw new Error(
+        `Required preview model '${preferred.model}' (${preferred.source}) is known to be unavailable; ` +
+        'no substitute was selected. Choose an authorized available model or adjust the availability policy.',
+      );
+    }
+    const policyOriginal = resolved.policy?.originalModel;
+    if (
+      policyOriginal &&
+      isPreviewModel(policyOriginal) &&
+      !sameModel(policyOriginal, resolved.model) &&
+      (!fusionChoice || !sameModel(policyOriginal, fusionChoice.model))
+    ) {
+      throw new Error(
+        `Required preview model '${policyOriginal}' was replaced during model resolution; ` +
+        'no substitute was selected. Choose an authorized available model or adjust the cost policy.',
+      );
+    }
     if (resolved.omitModel) {
+      if (fusionChoice) {
+        throw new Error(
+          'No available permitted fallback remains for the HydraFusion profile; refusing to run without an explicit model. ' +
+          'Select an authorized available model or adjust the cost policy.',
+        );
+      }
       // Never send an empty model id: run model-less, or fail before calling fn.
       if (!options.platformDefault) {
         throw new Error(
@@ -856,17 +892,46 @@ export class ModelFallbackExecutor {
       if (!tierAllowed) {
         continue;
       }
+      let value: T;
       try {
-        const value = await fn(candidate);
-        if (!this.history.has(agentName)) this.history.set(agentName, []);
-        this.history.get(agentName)!.push(...attempts);
-        return { value, model: candidate, tier: candidateTier, attempts, didFallback: attempts.length > 0 };
+        value = await fn(candidate);
       } catch (error) {
         const errorMsg = error instanceof Error ? error.message : String(error);
         const attempt: FallbackAttempt = { model: candidate, tier: candidateTier, error: errorMsg, timestamp: new Date() };
         attempts.push(attempt);
+        if (isPreviewModel(resolved.model) && (!fusionChoice || !sameModel(resolved.model, fusionChoice.model))) {
+          if (!this.history.has(agentName)) this.history.set(agentName, []);
+          this.history.get(agentName)!.push(...attempts);
+          throw new Error(
+            `Required preview model '${candidate}' failed for agent '${agentName}'; no substitute was selected. ${errorMsg}`,
+            { cause: error },
+          );
+        }
         await this.emitEvent('agent:milestone', { event: 'model.fallback', agentName, failedModel: candidate, failedTier: candidateTier, error: errorMsg, attemptNumber: attempts.length });
+        continue;
       }
+      if (!this.history.has(agentName)) this.history.set(agentName, []);
+      this.history.get(agentName)!.push(...attempts);
+      const fallbackFrom = fusionChoice && !sameModel(candidate, fusionChoice.model) ? fusionChoice : undefined;
+      if (fallbackFrom) {
+        await this.emitEvent('agent:milestone', {
+          event: 'model.resolved',
+          agentName,
+          model: candidate,
+          source: 'fallback',
+          profile: resolved.profile,
+          fallbackFrom,
+          rationale: `Fusion-profile choice '${fallbackFrom.model}' was replaced with requested alternative '${candidate}'`,
+        });
+      }
+      return {
+        value,
+        model: candidate,
+        tier: candidateTier,
+        attempts,
+        didFallback: attempts.length > 0 || fallbackFrom !== undefined,
+        ...(fallbackFrom ? { fallbackFrom } : {}),
+      };
     }
 
     if (!this.history.has(agentName)) this.history.set(agentName, []);
@@ -901,4 +966,17 @@ export class ModelFallbackExecutor {
 function isAutomaticModelResolution(resolved: ResolvedModel): boolean {
   const source = resolved.source === 'fallback' ? resolved.fallbackFrom?.source : resolved.source;
   return source === 'task-auto' || source === 'default';
+}
+
+function sameModel(left: string, right: string): boolean {
+  return left.trim().toLowerCase() === right.trim().toLowerCase();
+}
+
+function fusionProfileChoice(resolved: ResolvedModel): ResolvedModel['fallbackFrom'] {
+  if (resolved.profile !== 'hydrafusion') return undefined;
+  const source = resolved.source === 'fallback' ? resolved.fallbackFrom?.source : resolved.source;
+  if (source !== 'task-auto' && source !== 'default') return undefined;
+  const model = [resolved.policy?.originalModel, resolved.fallbackFrom?.model, resolved.model]
+    .find((id) => id !== undefined && sameModel(id, HYDRAFUSION_MODEL_ID));
+  return model ? { model, source } : undefined;
 }
