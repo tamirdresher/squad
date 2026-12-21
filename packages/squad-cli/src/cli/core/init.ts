@@ -5,7 +5,7 @@
 
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { FSStorageProvider } from '@bradygaster/squad-sdk';
+import { FSStorageProvider, readJsonFileForUpdate } from '@bradygaster/squad-sdk';
 import { detectSquadDir, resolveWorktreeMainCheckout } from './detect-squad-dir.js';
 import { success, BOLD, RESET, YELLOW, GREEN, DIM } from './output.js';
 import { fatal } from './errors.js';
@@ -370,6 +370,12 @@ export async function runInit(dest: string, options: RunInitOptions = {}): Promi
 
   // Handle SIGINT to cleanup orphan .init-prompt
   const squadDir = squadInfo.path;
+
+  // --state-backend rewrites an existing config.json after scaffolding. Refuse an
+  // unparseable one now, before anything is created, rather than overwrite it later.
+  if (options.stateBackend) {
+    readJsonFileForUpdate(path.join(squadDir, 'config.json'), 'object', storage);
+  }
   const sigintHandler = async () => {
     await cleanupOrphanInitPrompt(squadDir);
     process.exit(130);
@@ -433,11 +439,7 @@ export async function runInit(dest: string, options: RunInitOptions = {}): Promi
       // write the canonical name so configs don't trip the deprecation warning.
       const backendValue = options.stateBackend === 'external' ? 'external-stub' : options.stateBackend;
       const configPath = path.join(squadDir, 'config.json');
-      let config: Record<string, unknown> = {};
-      try {
-        const raw = storage.readSync(configPath);
-        if (raw) config = JSON.parse(raw);
-      } catch { /* start fresh */ }
+      const config = readJsonFileForUpdate(configPath, 'object', storage) ?? {};
       config['stateBackend'] = backendValue;
       storage.writeSync(configPath, JSON.stringify(config, null, 2) + '\n');
       success(`state backend: ${backendValue}`);

@@ -10,6 +10,7 @@
 import { join } from 'path';
 import type { StorageProvider } from '../storage/index.js';
 import { FSStorageProvider } from '../storage/index.js';
+import { readJsonFileForUpdate } from './json-file.js';
 import type { ModelId, ModelTier } from '../runtime/config.js';
 import type { SquadReasoningEffort, SquadContextTier } from '../adapter/types.js';
 import { resolveModel as resolveCentralModel, persistentConfigModel } from '../agents/model-selector.js';
@@ -808,23 +809,15 @@ export function readEconomyMode(squadDir: string, storage: StorageProvider = new
 /**
  * Writes the economy mode setting to `.squad/config.json`.
  * Merges with existing config — does not overwrite other fields.
+ * Throws {@link JsonFileParseError}, leaving the file unchanged, if an existing
+ * config.json is not a valid JSON object.
  *
  * @param squadDir - Path to the `.squad/` directory
  * @param enabled - Whether economy mode should be enabled
  */
 export function writeEconomyMode(squadDir: string, enabled: boolean, storage: StorageProvider = new FSStorageProvider()): void {
   const configPath = join(squadDir, 'config.json');
-  let config: Record<string, unknown> = {};
-  if (storage.existsSync(configPath)) {
-    try {
-      const raw = storage.readSync(configPath);
-      config = raw !== undefined ? JSON.parse(raw) : { version: 1 };
-    } catch {
-      config = { version: 1 };
-    }
-  } else {
-    config = { version: 1 };
-  }
+  const config: Record<string, unknown> = readJsonFileForUpdate(configPath, 'object', storage) ?? { version: 1 };
 
   if (enabled) {
     config.economyMode = true;
@@ -861,6 +854,8 @@ export function readModelProfile(squadDir: string, storage: StorageProvider = ne
 /**
  * Writes the persistent model selection profile to `.squad/config.json`.
  * Merges with existing config; `null` removes the field.
+ * Throws {@link JsonFileParseError}, leaving the file unchanged, if an existing
+ * config.json is not a valid JSON object.
  *
  * @param squadDir - Path to the `.squad/` directory
  * @param profile - Profile to persist, or null to clear
@@ -871,15 +866,7 @@ export function writeModelProfile(
   storage: StorageProvider = new FSStorageProvider(),
 ): void {
   const configPath = join(squadDir, 'config.json');
-  let config: Record<string, unknown> = { version: 1 };
-  if (storage.existsSync(configPath)) {
-    try {
-      const raw = storage.readSync(configPath);
-      if (raw !== undefined) config = JSON.parse(raw);
-    } catch {
-      config = { version: 1 };
-    }
-  }
+  const config: Record<string, unknown> = readJsonFileForUpdate(configPath, 'object', storage) ?? { version: 1 };
 
   if (profile === null) {
     delete config.modelProfile;
@@ -960,23 +947,15 @@ export function readAgentModelOverrides(squadDir: string, storage: StorageProvid
 /**
  * Writes a persistent model preference to `.squad/config.json`.
  * Merges with existing config — does not overwrite other fields.
+ * Throws {@link JsonFileParseError}, leaving the file unchanged, if an existing
+ * config.json is not a valid JSON object.
  *
  * @param squadDir - Path to the `.squad/` directory
  * @param model - Model ID to persist, or null to clear
  */
 export function writeModelPreference(squadDir: string, model: string | null, storage: StorageProvider = new FSStorageProvider()): void {
   const configPath = join(squadDir, 'config.json');
-  let config: Record<string, unknown> = {};
-  if (storage.existsSync(configPath)) {
-    try {
-      const raw = storage.readSync(configPath);
-      config = raw !== undefined ? JSON.parse(raw) : { version: 1 };
-    } catch {
-      config = { version: 1 };
-    }
-  } else {
-    config = { version: 1 };
-  }
+  const config: Record<string, unknown> = readJsonFileForUpdate(configPath, 'object', storage) ?? { version: 1 };
 
   if (model === null) {
     delete config.defaultModel;
@@ -990,6 +969,8 @@ export function writeModelPreference(squadDir: string, model: string | null, sto
 /**
  * Writes per-agent model overrides to `.squad/config.json`.
  * Merges with existing config — does not overwrite other fields.
+ * Throws {@link JsonFileParseError}, leaving the file unchanged, if an existing
+ * config.json is not a valid JSON object.
  *
  * @param squadDir - Path to the `.squad/` directory
  * @param overrides - Record of agent name → model ID, or null to clear
@@ -1000,17 +981,7 @@ export function writeAgentModelOverrides(
   storage: StorageProvider = new FSStorageProvider()
 ): void {
   const configPath = join(squadDir, 'config.json');
-  let config: Record<string, unknown> = {};
-  if (storage.existsSync(configPath)) {
-    try {
-      const raw = storage.readSync(configPath);
-      config = raw !== undefined ? JSON.parse(raw) : { version: 1 };
-    } catch {
-      config = { version: 1 };
-    }
-  } else {
-    config = { version: 1 };
-  }
+  const config: Record<string, unknown> = readJsonFileForUpdate(configPath, 'object', storage) ?? { version: 1 };
 
   if (overrides === null || Object.keys(overrides).length === 0) {
     delete config.agentModelOverrides;
@@ -1178,26 +1149,15 @@ export function readAgentReasoningEffortOverrides(squadDir: string, storage: Sto
 /**
  * Writes a persistent reasoning effort preference to `.squad/config.json`.
  * Merges with existing config — does not overwrite other fields.
+ * Throws {@link JsonFileParseError}, leaving the file unchanged, if an existing
+ * config.json is not a valid JSON object.
  *
  * @param squadDir - Path to the `.squad/` directory
  * @param effort - Reasoning effort to persist, or null to clear
  */
 export function writeReasoningEffort(squadDir: string, effort: string | null, storage: StorageProvider = new FSStorageProvider()): void {
   const configPath = join(squadDir, 'config.json');
-  let config: Record<string, unknown> = {};
-  if (storage.existsSync(configPath)) {
-    try {
-      const raw = storage.readSync(configPath);
-      const parsed = raw !== undefined ? JSON.parse(raw) : null;
-      config = (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed))
-        ? parsed as Record<string, unknown>
-        : { version: 1 };
-    } catch {
-      config = { version: 1 };
-    }
-  } else {
-    config = { version: 1 };
-  }
+  const config: Record<string, unknown> = readJsonFileForUpdate(configPath, 'object', storage) ?? { version: 1 };
 
   if (effort === null) {
     delete config.defaultReasoningEffort;
@@ -1221,6 +1181,8 @@ export function writeReasoningEffort(squadDir: string, effort: string | null, st
 /**
  * Writes per-agent reasoning effort overrides to `.squad/config.json`.
  * Merges with existing config — does not overwrite other fields.
+ * Throws {@link JsonFileParseError}, leaving the file unchanged, if an existing
+ * config.json is not a valid JSON object.
  *
  * @param squadDir - Path to the `.squad/` directory
  * @param overrides - Record of agent name → reasoning effort, or null to clear
@@ -1231,20 +1193,7 @@ export function writeAgentReasoningEffortOverrides(
   storage: StorageProvider = new FSStorageProvider()
 ): void {
   const configPath = join(squadDir, 'config.json');
-  let config: Record<string, unknown> = {};
-  if (storage.existsSync(configPath)) {
-    try {
-      const raw = storage.readSync(configPath);
-      const parsed = raw !== undefined ? JSON.parse(raw) : null;
-      config = (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed))
-        ? parsed as Record<string, unknown>
-        : { version: 1 };
-    } catch {
-      config = { version: 1 };
-    }
-  } else {
-    config = { version: 1 };
-  }
+  const config: Record<string, unknown> = readJsonFileForUpdate(configPath, 'object', storage) ?? { version: 1 };
 
   if (overrides === null || Object.keys(overrides).length === 0) {
     delete config.agentReasoningEffortOverrides;
@@ -1477,26 +1426,15 @@ export function readAgentContextTierOverrides(squadDir: string, storage: Storage
 /**
  * Writes a persistent context tier preference to `.squad/config.json`.
  * Merges with existing config — does not overwrite other fields.
+ * Throws {@link JsonFileParseError}, leaving the file unchanged, if an existing
+ * config.json is not a valid JSON object.
  *
  * @param squadDir - Path to the `.squad/` directory
  * @param tier - Context tier to persist, or null to clear
  */
 export function writeContextTier(squadDir: string, tier: string | null, storage: StorageProvider = new FSStorageProvider()): void {
   const configPath = join(squadDir, 'config.json');
-  let config: Record<string, unknown> = {};
-  if (storage.existsSync(configPath)) {
-    try {
-      const raw = storage.readSync(configPath);
-      const parsed = raw !== undefined ? JSON.parse(raw) : null;
-      config = (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed))
-        ? parsed as Record<string, unknown>
-        : { version: 1 };
-    } catch {
-      config = { version: 1 };
-    }
-  } else {
-    config = { version: 1 };
-  }
+  const config: Record<string, unknown> = readJsonFileForUpdate(configPath, 'object', storage) ?? { version: 1 };
 
   if (tier === null) {
     delete config.defaultContextTier;
@@ -1520,6 +1458,8 @@ export function writeContextTier(squadDir: string, tier: string | null, storage:
 /**
  * Writes per-agent context tier overrides to `.squad/config.json`.
  * Merges with existing config — does not overwrite other fields.
+ * Throws {@link JsonFileParseError}, leaving the file unchanged, if an existing
+ * config.json is not a valid JSON object.
  *
  * @param squadDir - Path to the `.squad/` directory
  * @param overrides - Record of agent name → context tier, or null to clear
@@ -1530,20 +1470,7 @@ export function writeAgentContextTierOverrides(
   storage: StorageProvider = new FSStorageProvider()
 ): void {
   const configPath = join(squadDir, 'config.json');
-  let config: Record<string, unknown> = {};
-  if (storage.existsSync(configPath)) {
-    try {
-      const raw = storage.readSync(configPath);
-      const parsed = raw !== undefined ? JSON.parse(raw) : null;
-      config = (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed))
-        ? parsed as Record<string, unknown>
-        : { version: 1 };
-    } catch {
-      config = { version: 1 };
-    }
-  } else {
-    config = { version: 1 };
-  }
+  const config: Record<string, unknown> = readJsonFileForUpdate(configPath, 'object', storage) ?? { version: 1 };
 
   if (overrides === null || Object.keys(overrides).length === 0) {
     delete config.agentContextTierOverrides;

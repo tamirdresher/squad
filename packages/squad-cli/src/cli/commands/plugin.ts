@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import {
   TIMEOUTS,
   FSStorageProvider,
+  JsonFileParseError,
   PLUGIN_MANIFEST_FILENAMES,
   appendAuditEvent,
   createPluginInstallPlan,
@@ -17,6 +18,7 @@ import {
   executeLifecycleHook,
   isLifecycleEventName,
   parsePluginManifestContent,
+  readJsonFileForUpdateAsync,
   readPluginStates,
   removeInstalledPlugin,
   setPluginEnabled,
@@ -63,17 +65,15 @@ export async function runPlugin(dest: string, args: string[]): Promise<void> {
   const pluginsDir = join(stateDir, 'plugins');
   const marketplacesFile = join(pluginsDir, 'marketplaces.json');
 
+  // add/remove write the result back, so an unparseable file is refused, never replaced.
   async function readMarketplaces(): Promise<MarketplacesRegistry> {
-    if (!storage.existsSync(marketplacesFile)) {
-      return { marketplaces: [] };
+    const data = await readJsonFileForUpdateAsync(marketplacesFile, 'object', storage);
+    if (!data) return { marketplaces: [] };
+    if (data.marketplaces === undefined) return { ...data, marketplaces: [] } as MarketplacesRegistry;
+    if (!Array.isArray(data.marketplaces)) {
+      throw new JsonFileParseError(marketplacesFile, '"marketplaces" must be an array');
     }
-    try {
-      const content = await storage.read(marketplacesFile);
-      if (!content) return { marketplaces: [] };
-      return JSON.parse(content);
-    } catch {
-      return { marketplaces: [] };
-    }
+    return data as unknown as MarketplacesRegistry;
   }
 
   async function writeMarketplaces(data: MarketplacesRegistry): Promise<void> {

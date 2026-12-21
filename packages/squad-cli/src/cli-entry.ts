@@ -89,7 +89,7 @@ function _handleTopLevelSignal(signal: 'SIGINT' | 'SIGTERM'): void {
 process.on('SIGINT', () => _handleTopLevelSignal('SIGINT'));
 process.on('SIGTERM', () => _handleTopLevelSignal('SIGTERM'));
 
-import { FSStorageProvider, resolveSquadState } from '@bradygaster/squad-sdk';
+import { FSStorageProvider, JsonFileParseError, resolveSquadState } from '@bradygaster/squad-sdk';
 import type { SquadStateContext, StateBackendType } from '@bradygaster/squad-sdk';
 import path from 'node:path';
 import { fatal, fatalNoSquad, SquadError } from './cli/core/errors.js';
@@ -1249,7 +1249,7 @@ async function main(): Promise<void> {
 }
 
 main().catch(err => {
-  if (err instanceof SquadError) {
+  if (err instanceof SquadError || err instanceof JsonFileParseError) {
     console.error(`${RED}✗${RESET} ${err.message}`);
   } else {
     console.error(err);

@@ -9,6 +9,7 @@
 
 import { join } from 'path';
 import { FSStorageProvider } from '../storage/fs-storage-provider.js';
+import { readJsonFileForUpdate } from '../config/json-file.js';
 
 const storage = new FSStorageProvider();
 
@@ -285,15 +286,25 @@ export function readSquadRegistry(squadDir: string): RegistryEntry[] {
     const raw = storage.readSync(registryPath) ?? '';
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((e): e is RegistryEntry =>
-        typeof e === 'object' && e !== null &&
-        typeof (e as RegistryEntry).name === 'string' &&
-        typeof (e as RegistryEntry).path === 'string',
-      );
+    return parsed.filter(isRegistryEntry);
   } catch {
     return [];
   }
+}
+
+function isRegistryEntry(e: unknown): e is RegistryEntry {
+  return typeof e === 'object' && e !== null &&
+    typeof (e as RegistryEntry).name === 'string' &&
+    typeof (e as RegistryEntry).path === 'string';
+}
+
+/**
+ * Read every raw entry of `.squad/squad-registry.json` before an update, so
+ * entries this version does not recognise are written back unchanged.
+ * Throws `JsonFileParseError` when the file exists but is not a JSON array.
+ */
+function readSquadRegistryForUpdate(squadDir: string): unknown[] {
+  return readJsonFileForUpdate(join(squadDir, 'squad-registry.json'), 'array', storage) ?? [];
 }
 
 /**
@@ -323,22 +334,23 @@ export interface AddRegistryEntryResult {
  *
  * Validates that the path resolves to a readable manifest before writing.
  * Refuses on duplicate name. Accepts both repo-root and `.squad`-suffixed
- * paths (see `readManifest`).
+ * paths (see `readManifest`). Throws `JsonFileParseError`, leaving the file
+ * unchanged, if the existing registry is not a JSON array.
  */
 export function addRegistryEntry(
   squadDir: string,
   name: string,
   path: string,
 ): AddRegistryEntryResult {
-  const existing = readSquadRegistry(squadDir);
-  if (existing.some(e => e.name === name)) {
+  const existing = readSquadRegistryForUpdate(squadDir);
+  if (existing.some(e => isRegistryEntry(e) && e.name === name)) {
     return { added: false, reason: 'duplicate-name' };
   }
   const manifest = readManifest(path);
   if (!manifest) {
     return { added: false, reason: 'invalid-manifest' };
   }
-  const next = [...existing, { name, path }];
+  const next = [...existing, { name, path }] as RegistryEntry[];
   writeSquadRegistry(squadDir, next);
   return { added: true, manifest };
 }
@@ -346,10 +358,12 @@ export function addRegistryEntry(
 /**
  * Remove an entry from `.squad/squad-registry.json` by name.
  * Returns true if an entry was removed, false if no matching name was found.
+ * Throws `JsonFileParseError`, leaving the file unchanged, if the existing
+ * registry is not a JSON array.
  */
 export function removeRegistryEntry(squadDir: string, name: string): boolean {
-  const existing = readSquadRegistry(squadDir);
-  const next = existing.filter(e => e.name !== name);
+  const existing = readSquadRegistryForUpdate(squadDir);
+  const next = existing.filter(e => !(isRegistryEntry(e) && e.name === name)) as RegistryEntry[];
   if (next.length === existing.length) return false;
   writeSquadRegistry(squadDir, next);
   return true;

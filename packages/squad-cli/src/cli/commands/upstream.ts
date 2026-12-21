@@ -12,7 +12,7 @@
 
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { FSStorageProvider } from '@bradygaster/squad-sdk';
+import { FSStorageProvider, JsonFileParseError, readJsonFileForUpdate } from '@bradygaster/squad-sdk';
 import { isSafeUpstreamName } from '@bradygaster/squad-sdk/upstream';
 
 const storage = new FSStorageProvider();
@@ -97,15 +97,15 @@ function assertSafeGitSource(source: string): void {
 }
 import type { UpstreamConfig, UpstreamSource } from '@bradygaster/squad-sdk';
 
+/** Every action may write the file back, so an unparseable upstream.json is refused, never replaced. */
 function readUpstreams(upstreamFile: string): UpstreamConfig {
-  if (!storage.existsSync(upstreamFile)) return { upstreams: [] };
-  try {
-    const raw = storage.readSync(upstreamFile);
-    if (!raw) return { upstreams: [] };
-    return JSON.parse(raw) as UpstreamConfig;
-  } catch {
-    return { upstreams: [] };
+  const data = readJsonFileForUpdate(upstreamFile, 'object', storage);
+  if (!data) return { upstreams: [] };
+  if (data.upstreams === undefined) return { ...data, upstreams: [] } as UpstreamConfig;
+  if (!Array.isArray(data.upstreams)) {
+    throw new JsonFileParseError(upstreamFile, '"upstreams" must be an array');
   }
+  return data as unknown as UpstreamConfig;
 }
 
 function writeUpstreams(upstreamFile: string, data: UpstreamConfig): void {

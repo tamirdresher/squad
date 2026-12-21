@@ -187,12 +187,10 @@ describe('writeModelPreference', () => {
     expect(raw.defaultModel).toBe('claude-opus-4.6');
   });
 
-  it('handles malformed existing config gracefully', () => {
+  it('refuses a malformed existing config and leaves it unchanged (#2637)', () => {
     writeFileSync(join(squadDir, 'config.json'), '{ broken');
-    writeModelPreference(squadDir, 'claude-opus-4.6');
-    const raw = JSON.parse(readFileSync(join(squadDir, 'config.json'), 'utf-8'));
-    expect(raw.version).toBe(1);
-    expect(raw.defaultModel).toBe('claude-opus-4.6');
+    expect(() => writeModelPreference(squadDir, 'claude-opus-4.6')).toThrow(/config\.json.*not valid JSON/);
+    expect(readFileSync(join(squadDir, 'config.json'), 'utf-8')).toBe('{ broken');
   });
 });
 
