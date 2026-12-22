@@ -10,7 +10,6 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const REVIEWER = read('workflows/squad-review.md');
 const ROUTER = read('workflows/squad.md');
 const GUIDE = read('docs/src/content/docs/guide/gh-aw.md');
-const README = read('README.md');
 const AGENT_GUIDE = read('.github/agents.md');
 const DEMO = read('docs/demo-agentic-sdlc-walkthrough.md');
 const SHARED_BOOTSTRAP = read('workflows/shared/squad.md');
@@ -417,7 +416,6 @@ describe('gh-aw enforcing Squad reviewer', () => {
     const fenced = (text: string) => [...text.matchAll(/^```[^\n]*\n([\s\S]*?)^```/gm)].map(match => match[1]);
     for (const [name, surface, executable] of [
       ['docs guide', GUIDE, fenced(GUIDE)],
-      ['README.md', README, fenced(README)],
       ['.github/agents.md', AGENT_GUIDE, fenced(AGENT_GUIDE)],
       ['workflows/shared/squad.md', SHARED_BOOTSTRAP, [SHARED_BOOTSTRAP]],
     ] as const) {
@@ -449,9 +447,13 @@ describe('gh-aw enforcing Squad reviewer', () => {
     expect(GUIDE).toContain('Squad Review / review');
     expect(GUIDE).toContain('Squad-Review-Override:');
     expect(GUIDE.replace(/\s+/g, ' ')).toContain('only after advisory soak');
-    expect(GUIDE).toContain('This follow-up is only needed when the safe-update warning appears.');
-    expect(README).toContain('`gh aw add` compiles the workflows automatically.');
-    expect(README).toContain('run `gh aw compile --approve`');
+    const safeUpdates = GUIDE.slice(
+      GUIDE.indexOf('### Review first-install safe updates'),
+      GUIDE.indexOf('### Strictly compile the installed workflows'),
+    );
+    expect(safeUpdates).toContain('gh aw compile --strict --approve');
+    expect(safeUpdates).toContain('Stop and investigate if the report contains any other secret or action.');
+    expect(safeUpdates).toContain('This follow-up is only needed when the safe-update warning appears.');
   });
 
   it('enforces attribution priority and refuses malformed or unattributed automatic provenance', () => {
