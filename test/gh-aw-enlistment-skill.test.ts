@@ -172,6 +172,10 @@ function fencedBlocks(text: string): string[] {
   return [...text.matchAll(/^```[^\n]*\n([\s\S]*?)^```$/gm)].map(match => match[1]);
 }
 
+function hasWorkflowInstallSnippet(markdown: string): boolean {
+  return /\bgh\s+aw\s+add\b/.test(markdown.replace(/\\\r?\n/g, ''));
+}
+
 function readRaw(rel: string): string {
   return readFileSync(resolve(ROOT, rel), 'utf-8');
 }
@@ -606,7 +610,7 @@ describe('SQUAD_SHA guard before every manifest identity check', () => {
     expect(Object.fromEntries(MANIFEST_BLOCK_SURFACES.map(path => [path, manifestBlocks(path).length]))).toEqual({
       ...Object.fromEntries([CANONICAL, ...MIRRORS].map(path => [path, 3])),
       [GUIDE]: 3,
-      'README.md': 1,
+      'README.md': 0,
     });
   });
 
@@ -1341,11 +1345,26 @@ describe('gh-aw-enlistment skill', () => {
       expect(agentGuide).toContain('rm -f .github/skills/agentic-workflows/SKILL.md');
     });
 
+    it('routes README readers to the workflow guide for installation', () => {
+      const readme = readLF('README.md');
+      expect(readme).toContain(`(${GUIDE})`);
+      expect(hasWorkflowInstallSnippet(readme)).toBe(false);
+    });
+
+    it.each([
+      ['prefixed command', ['```bash', 'echo setup && gh aw add "github/squad/workflows@dev"', '```']],
+      ['continued command', ['```bash', 'echo setup && gh \\', '  aw add "github/squad/workflows@dev"', '```']],
+      ['tilde fence', ['~~~bash', 'gh aw add \\', '  github/squad/workflows/squad.md@latest', '~~~']],
+      ['indented code block', ['    gh aw add \\', '      github/squad/workflows/squad.md@latest']],
+    ])('detects an unexpected README install in a %s', (_form, lines) => {
+      const mutatedReadme = [readLF('README.md'), '', ...lines].join('\n');
+      expect(hasWorkflowInstallSnippet(mutatedReadme)).toBe(true);
+    });
+
     it('advertises only the canonical package identity on every public install surface', () => {
       for (const [path, text] of [
         [GUIDE, guide],
         [AGENT_GUIDE, agentGuide],
-        ['README.md', readLF('README.md')],
       ] as const) {
         expect(text, `${path} must install ${PACKAGE_NAME}`).toContain(INSTALL_COMMAND);
         for (const block of fencedBlocks(text)) {
@@ -1363,19 +1382,17 @@ describe('gh-aw-enlistment skill', () => {
       expect(guide).toContain(`\`${PACKAGE_NAME}/package/<workflow>.md@SHA\` when installing dispatched`);
     });
 
-    it('runs the skill\'s identity gate before every guide and README install command', () => {
+    it('runs the skill\'s identity gate before every guide install command', () => {
       const gate = extractIdentityGate(readLF(CANONICAL));
       expect(extractIdentityGate(guide), 'the guide quick-start gate must match the skill').toBe(gate);
-      const readme = readLF('README.md');
-      for (const [path, text, copies] of [[GUIDE, guide, 3], ['README.md', readme, 1]] as const) {
-        expect(text.split(gate).length - 1, `${path} identity gate copies`).toBe(copies);
-        const installs = fencedBlocks(text).filter(block => block.includes(INSTALL_COMMAND));
-        expect(installs, `${path} install blocks`).toHaveLength(copies);
-        for (const block of installs) {
-          expect(block.indexOf(gate), `${path}: every install block must run the identity gate`).toBeGreaterThan(-1);
-          expect(block.indexOf(gate), `${path}: the identity gate must precede gh aw add`)
-            .toBeLessThan(block.indexOf(INSTALL_COMMAND));
-        }
+      expect(guide.split(gate).length - 1, `${GUIDE} identity gate copies`).toBe(3);
+      const installs = fencedBlocks(guide).filter(block => block.includes(INSTALL_COMMAND));
+      expect(installs, `${GUIDE} install blocks`).toHaveLength(3);
+      for (const block of installs) {
+        const gateIndex = block.indexOf(gate);
+        expect(gateIndex, `${GUIDE}: every install block must run the identity gate`).toBeGreaterThan(-1);
+        expect(gateIndex, `${GUIDE}: the identity gate must precede gh aw add`)
+          .toBeLessThan(block.indexOf(INSTALL_COMMAND));
       }
     });
 
@@ -1383,7 +1400,6 @@ describe('gh-aw-enlistment skill', () => {
       for (const [path, text] of [
         [GUIDE, guide],
         [AGENT_GUIDE, agentGuide],
-        ['README.md', readLF('README.md')],
         ['workflows/README.md', readLF('workflows/README.md')],
       ] as const) {
         const flat = text.replace(/\s+/g, ' ');
@@ -1431,24 +1447,23 @@ describe('gh-aw-enlistment skill', () => {
       expect(agentGuide).toContain('bootstrap creates a research/proposals issue');
     });
 
-    it('keeps standalone public install snippets behind the Issues guard', () => {
-      const readme = readLF('README.md');
-      const readmeInstall = readme.slice(readme.indexOf('### Install'));
-      expect(readmeInstall.indexOf("issues_enabled=")).toBeGreaterThan(-1);
-      expect(readmeInstall.indexOf("issues_enabled=")).toBeLessThan(
-        readmeInstall.indexOf(INSTALL_COMMAND),
-      );
-      expect(readmeInstall).toContain(
-        'test "$(gh api "repos/${owner_repo}" --jq \'.has_issues\')" = "true" || {',
+    it('keeps the guide quick start and manual setup behind the Issues guard', () => {
+      const issuesGuard = 'test "$(gh api "repos/${owner_repo}" --jq \'.has_issues\')" = "true" || {';
+      const quickStart = fencedBlocks(guide).find(block => block.includes(INSTALL_COMMAND)) ?? '';
+      const guardIndex = quickStart.indexOf(issuesGuard);
+      expect(guardIndex, 'the quick start must verify Issues in its install block').toBeGreaterThan(-1);
+      expect(guardIndex, 'the Issues guard must run before installation').toBeLessThan(
+        quickStart.indexOf(INSTALL_COMMAND),
       );
 
-      const setupSection = guide.slice(
-        guide.indexOf('### Enable GitHub Issues'),
-        guide.indexOf('### Set Actions pull-request permissions (Profile A, recommended)'),
-      );
-      expect(setupSection).toContain(
-        'test "$(gh api "repos/${owner_repo}" --jq \'.has_issues\')" = "true" || {',
-      );
+      const setupStart = guide.indexOf('\n## Setup\n');
+      expect(setupStart, 'the guide must have a manual Setup section').toBeGreaterThan(-1);
+      const setupEnd = guide.indexOf('\n## ', setupStart + 1);
+      const setupSection = guide.slice(setupStart, setupEnd);
+      const manualGuardIndex = setupSection.indexOf(issuesGuard);
+      expect(manualGuardIndex, 'manual setup must verify Issues').toBeGreaterThan(-1);
+      expect(setupSection.indexOf(INSTALL_COMMAND), 'manual setup must install after verifying Issues')
+        .toBeGreaterThan(manualGuardIndex);
     });
 
     it('activates slash commands only after the bootstrap PR reaches the default branch', () => {
