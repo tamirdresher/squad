@@ -68,8 +68,17 @@ export async function readJsonFileForUpdateAsync(
   return parseJsonForUpdate(filePath, raw, shape);
 }
 
+/**
+ * Removes a leading UTF-8 byte order mark (RFC 8259 §8.1). Readers of the files
+ * above should parse `JSON.parse(stripUtf8Bom(raw))` so they see the same data
+ * that {@link readJsonFileForUpdate} preserves on write.
+ */
+export function stripUtf8Bom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
 function parseJsonForUpdate(filePath: string, raw: string, shape: JsonFileShape): Record<string, unknown> | unknown[] | undefined {
-  const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+  const text = stripUtf8Bom(raw);
   if (text.trim() === '') return undefined;
 
   let parsed: unknown;

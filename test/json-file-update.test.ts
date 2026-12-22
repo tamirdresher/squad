@@ -20,8 +20,11 @@ import {
   writeAgentReasoningEffortOverrides,
   writeContextTier,
   writeAgentContextTierOverrides,
+  readAgentModelOverrides,
+  readAgentContextTierOverrides,
 } from '../packages/squad-sdk/src/config/index.js';
-import { addRegistryEntry, removeRegistryEntry } from '../packages/squad-sdk/src/runtime/cross-squad.js';
+import { addRegistryEntry, discoverFromRegistry, removeRegistryEntry } from '../packages/squad-sdk/src/runtime/cross-squad.js';
+import { loadDirConfig } from '../packages/squad-sdk/src/resolution.js';
 
 const ISSUE_REPRO = '// .squad/config.json\n{\n  "stateBackend": "orphan"\n}\n';
 
@@ -116,5 +119,41 @@ describe('squad-registry.json writers', () => {
       { name: 'future', url: 'x' },
       { name: 'b', path: peer },
     ]);
+  });
+
+  it('discoverFromRegistry skips null and non-object entries kept on disk', () => {
+    const file = join(dir, 'squad-registry.json');
+    const peer = join(dir, 'peer');
+    mkdirSync(join(peer, '.squad'), { recursive: true });
+    writeFileSync(join(peer, '.squad', 'manifest.json'), JSON.stringify({
+      name: 'peer', capabilities: ['x'], contact: { repo: 'o/peer' }, accepts: ['issues'],
+    }));
+    writeFileSync(file, '\uFEFF' + JSON.stringify([null, 'x', 3, { name: 'peer', path: peer }]));
+    expect(discoverFromRegistry(file).map(d => d.manifest.name)).toEqual(['peer']);
+  });
+});
+
+describe('readers see the same data as the BOM-aware writers', () => {
+  const BOM_CONFIG = '\uFEFF' + JSON.stringify({
+    version: 1,
+    teamRoot: '../team',
+    agentModelOverrides: { a: 'claude-sonnet-5.5', b: 'gpt-6-sol' },
+    agentContextTierOverrides: { a: 'long_context', b: 'default' },
+  });
+
+  it('per-agent overrides survive setting one agent on a BOM-prefixed config', () => {
+    writeFileSync(join(dir, 'config.json'), BOM_CONFIG);
+    expect(readAgentModelOverrides(dir)).toEqual({ a: 'claude-sonnet-5.5', b: 'gpt-6-sol' });
+    writeAgentModelOverrides(dir, { ...readAgentModelOverrides(dir), a: 'claude-opus-5.6' });
+    expect(readAgentModelOverrides(dir)).toEqual({ a: 'claude-opus-5.6', b: 'gpt-6-sol' });
+
+    const { b: _cleared, ...rest } = readAgentContextTierOverrides(dir);
+    writeAgentContextTierOverrides(dir, rest);
+    expect(readAgentContextTierOverrides(dir)).toEqual({ a: 'long_context' });
+  });
+
+  it('loadDirConfig resolves teamRoot from a BOM-prefixed config', () => {
+    writeFileSync(join(dir, 'config.json'), BOM_CONFIG);
+    expect(loadDirConfig(dir)).toMatchObject({ version: 1, teamRoot: '../team' });
   });
 });

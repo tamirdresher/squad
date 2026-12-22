@@ -20,6 +20,7 @@ import { execFileSync } from 'node:child_process';
 import { FSStorageProvider } from './storage/fs-storage-provider.js';
 import { resolveStateBackend, StateBackendStorageAdapter, type StateBackend, type StateBackendType } from './state-backend.js';
 import type { StorageProvider } from './storage/storage-provider.js';
+import { stripUtf8Bom } from './config/json-file.js';
 
 const storage = new FSStorageProvider();
 
@@ -546,7 +547,7 @@ export function loadDirConfig(squadDir: string): SquadDirConfig | null {
   }
   try {
     const raw = storage.readSync(configPath) ?? '';
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(stripUtf8Bom(raw));
     if (
       parsed !== null &&
       typeof parsed === 'object' &&

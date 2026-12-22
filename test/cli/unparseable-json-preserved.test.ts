@@ -102,12 +102,27 @@ describe.skipIf(!cliBuilt)('write commands refuse an unparseable JSON file (#263
     }, 90_000);
   }
 
-  it('init --state-backend refuses before scaffolding anything', async () => {
+  it('init --state-backend refuses before scaffolding anything, without a stack trace', async () => {
     writeFileSync(join(squad, 'config.json'), TRAILING_COMMA);
     const r = await runSquad(['init', '--state-backend', 'orphan', '--no-workflows']);
     expect(r.code, r.output).not.toBe(0);
+    expect(r.output).not.toMatch(/^\s+at .+\(.+:\d+:\d+\)$/m);
     expect(existsSync(join(project, '.github', 'agents', 'squad.agent.md'))).toBe(false);
   }, 90_000);
+
+  it('init --mode remote refuses an unparseable config and keeps other settings of a valid one', async () => {
+    const config = join(squad, 'config.json');
+    writeFileSync(config, TRAILING_COMMA);
+    const refused = await runSquad(['init', '--mode', 'remote', peer]);
+    expect(refused.code, refused.output).not.toBe(0);
+    expect(refused.output).toContain(config);
+    expect(readFileSync(config, 'utf-8')).toBe(TRAILING_COMMA);
+
+    writeFileSync(config, '{ "version": 1, "defaultModel": "claude-sonnet-5.5" }\n');
+    const ok = await runSquad(['init', '--mode', 'remote', peer]);
+    expect(ok.code, ok.output).toBe(0);
+    expect(JSON.parse(readFileSync(config, 'utf-8'))).toMatchObject({ version: 1, defaultModel: 'claude-sonnet-5.5', projectKey: null });
+  }, 120_000);
 
   it('a missing config.json is still created', async () => {
     const r = await runSquad(['config', 'model', 'claude-sonnet-5.5']);

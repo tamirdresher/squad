@@ -10,7 +10,7 @@
 import { join } from 'path';
 import type { StorageProvider } from '../storage/index.js';
 import { FSStorageProvider } from '../storage/index.js';
-import { readJsonFileForUpdate } from './json-file.js';
+import { readJsonFileForUpdate, stripUtf8Bom } from './json-file.js';
 import type { ModelId, ModelTier } from '../runtime/config.js';
 import type { SquadReasoningEffort, SquadContextTier } from '../adapter/types.js';
 import { resolveModel as resolveCentralModel, persistentConfigModel } from '../agents/model-selector.js';
@@ -797,7 +797,7 @@ export function readEconomyMode(squadDir: string, storage: StorageProvider = new
   try {
     const raw = storage.readSync(configPath);
     if (raw === undefined) return false;
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(stripUtf8Bom(raw));
     return parsed !== null &&
       typeof parsed === 'object' &&
       (parsed.economyMode === true || parsed.modelProfile === 'economy');
@@ -843,7 +843,7 @@ export function readModelProfile(squadDir: string, storage: StorageProvider = ne
   try {
     const raw = storage.readSync(configPath);
     if (raw === undefined) return null;
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(stripUtf8Bom(raw));
     const value = parsed !== null && typeof parsed === 'object' ? parsed.modelProfile : undefined;
     return isModelSelectionProfile(value) ? value : null;
   } catch {
@@ -894,7 +894,7 @@ export function readModelPreference(squadDir: string, storage: StorageProvider =
   try {
     const raw = storage.readSync(configPath);
     if (raw === undefined) return null;
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(stripUtf8Bom(raw));
     if (
       parsed !== null &&
       typeof parsed === 'object' &&
@@ -923,7 +923,7 @@ export function readAgentModelOverrides(squadDir: string, storage: StorageProvid
   try {
     const raw = storage.readSync(configPath);
     if (raw === undefined) return {};
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(stripUtf8Bom(raw));
     if (
       parsed !== null &&
       typeof parsed === 'object' &&
@@ -1094,7 +1094,7 @@ export function readReasoningEffort(squadDir: string, storage: StorageProvider =
   try {
     const raw = storage.readSync(configPath);
     if (raw === undefined) return null;
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(stripUtf8Bom(raw));
     if (
       parsed !== null &&
       typeof parsed === 'object' &&
@@ -1125,7 +1125,7 @@ export function readAgentReasoningEffortOverrides(squadDir: string, storage: Sto
   try {
     const raw = storage.readSync(configPath);
     if (raw === undefined) return {};
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(stripUtf8Bom(raw));
     if (
       parsed !== null &&
       typeof parsed === 'object' &&
@@ -1371,7 +1371,7 @@ export function readContextTier(squadDir: string, storage: StorageProvider = new
   try {
     const raw = storage.readSync(configPath);
     if (raw === undefined) return null;
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(stripUtf8Bom(raw));
     if (
       parsed !== null &&
       typeof parsed === 'object' &&
@@ -1402,7 +1402,7 @@ export function readAgentContextTierOverrides(squadDir: string, storage: Storage
   try {
     const raw = storage.readSync(configPath);
     if (raw === undefined) return {};
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(stripUtf8Bom(raw));
     if (
       parsed !== null &&
       typeof parsed === 'object' &&

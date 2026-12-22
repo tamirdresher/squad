@@ -9,7 +9,7 @@
 
 import { join } from 'path';
 import { FSStorageProvider } from '../storage/fs-storage-provider.js';
-import { readJsonFileForUpdate } from '../config/json-file.js';
+import { readJsonFileForUpdate, stripUtf8Bom } from '../config/json-file.js';
 
 const storage = new FSStorageProvider();
 
@@ -172,7 +172,7 @@ export function discoverFromUpstreams(squadDir: string): DiscoveredSquad[] {
 
   let config: UpstreamJsonFile;
   try {
-    config = JSON.parse(storage.readSync(upstreamPath) ?? '') as UpstreamJsonFile;
+    config = JSON.parse(stripUtf8Bom(storage.readSync(upstreamPath) ?? '')) as UpstreamJsonFile;
   } catch {
     return [];
   }
@@ -217,7 +217,7 @@ export function discoverFromRegistry(registryPath: string): DiscoveredSquad[] {
   let entries: Array<{ name: string; path: string }>;
   try {
     const raw = storage.readSync(registryPath) ?? '';
-    const parsed: unknown = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(stripUtf8Bom(raw));
     if (!Array.isArray(parsed)) return [];
     entries = parsed as Array<{ name: string; path: string }>;
   } catch {
@@ -226,7 +226,7 @@ export function discoverFromRegistry(registryPath: string): DiscoveredSquad[] {
 
   const discovered: DiscoveredSquad[] = [];
   for (const entry of entries) {
-    if (typeof entry.path === 'string') {
+    if (entry !== null && typeof entry === 'object' && typeof entry.path === 'string') {
       const manifest = readManifest(entry.path);
       if (manifest) {
         discovered.push({
@@ -284,7 +284,7 @@ export function readSquadRegistry(squadDir: string): RegistryEntry[] {
   if (!storage.existsSync(registryPath)) return [];
   try {
     const raw = storage.readSync(registryPath) ?? '';
-    const parsed: unknown = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(stripUtf8Bom(raw));
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(isRegistryEntry);
   } catch {

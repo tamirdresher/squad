@@ -10,7 +10,7 @@
  */
 
 import path from 'node:path';
-import { FSStorageProvider } from '@bradygaster/squad-sdk';
+import { FSStorageProvider, readJsonFileForUpdate } from '@bradygaster/squad-sdk';
 import { fatal } from '../core/errors.js';
 
 const storage = new FSStorageProvider();
@@ -29,14 +29,19 @@ export function writeRemoteConfig(projectDir: string, teamRepoPath: string): voi
   const absoluteTeam = path.resolve(projectDir, teamRepoPath);
   const relativePath = path.relative(projectDir, absoluteTeam);
 
+  // Merge into an existing config so other settings survive; an unparseable
+  // config.json throws JsonFileParseError and is left unchanged (#2637).
+  const configPath = path.join(squadDir, 'config.json');
+  const existing = readJsonFileForUpdate(configPath, 'object', storage) ?? {};
   const config = {
+    ...existing,
     version: 1,
     teamRoot: relativePath,
     projectKey: null,
   };
 
   storage.writeSync(
-    path.join(squadDir, 'config.json'),
+    configPath,
     JSON.stringify(config, null, 2) + '\n',
   );
 
