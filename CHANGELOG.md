@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Fix Windows launcher resolution for workspace-local Squad and npx shims (`@bradygaster/squad-cli`, `@bradygaster/squad-sdk`: patch).
+- Harden generated configuration, remote detection, input parsing, and self-upgrade commands against unsafe or pathological inputs, and avoid probing retired profile squads while resolving legacy team roots (`@bradygaster/squad-cli`, `@bradygaster/squad-sdk`: patch) (#2543).
+
 ## [2.0.0] - 2026-11-18
 
 Squad 2.0 brings one shared team to seven AI hosts and includes all four 2.0
