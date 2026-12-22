@@ -23,7 +23,7 @@ function git(cwd: string, args: string[]) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
-function createRepository(quotePath: boolean): string {
+function createRepository(quotePath: boolean, canaryPath = CANARY_PATH): string {
   const cwd = mkdtempSync(join(tmpdir(), 'squad-leakage-'));
   temporaryRepositories.push(cwd);
   git(cwd, ['init', '--quiet', '-b', 'dev']);
@@ -35,8 +35,8 @@ function createRepository(quotePath: boolean): string {
   git(cwd, ['commit', '--quiet', '-m', 'base']);
   git(cwd, ['switch', '--quiet', '-c', 'feature']);
   mkdirSync(join(cwd, '.squad'));
-  writeFileSync(join(cwd, CANARY_PATH), 'canary\n');
-  git(cwd, ['add', '--', CANARY_PATH]);
+  writeFileSync(join(cwd, canaryPath), 'canary\n');
+  git(cwd, ['add', '--', canaryPath]);
   git(cwd, ['commit', '--quiet', '-m', 'canary']);
   return cwd;
 }
@@ -92,7 +92,10 @@ describe('Git --name-only path decoding', () => {
   });
 });
 
-describe.each([true, false])('real leakage scanner with core.quotePath=%s', (quotePath) => {
+// Windows file names cannot contain `"`, and git refuses such paths there (core.protectNTFS).
+const quotedPathsSupported = process.platform !== 'win32';
+
+describe.skipIf(!quotedPathsSupported).each([true, false])('real leakage scanner with core.quotePath=%s', (quotePath) => {
   it('emits the exact raw semantic canary path', () => {
     const cwd = createRepository(quotePath);
     const rawGitOutput = git(cwd, ['diff', 'dev...HEAD', '--name-only', '--', '.squad/']);
@@ -111,7 +114,7 @@ describe.each([true, false])('real leakage scanner with core.quotePath=%s', (quo
 
 describe('leakage scanner failures', () => {
   it('fails closed instead of emitting a clean result', () => {
-    const cwd = createRepository(true);
+    const cwd = createRepository(true, quotedPathsSupported ? CANARY_PATH : '.squad/canary.md');
     const result = spawnSync(process.execPath, [scanner, 'missing-base', 'HEAD'], {
       cwd,
       encoding: 'utf8',

@@ -11,6 +11,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, realpath, rm } from 'fs/promises';
 import { mkdtempSync, rmSync, readFileSync, existsSync } from 'fs';
+import { execFileSync } from 'child_process';
 import { tmpdir } from 'os';
 import { basename, dirname, join } from 'path';
 import { FSStorageProvider } from '../packages/squad-sdk/src/storage/fs-storage-provider.js';
@@ -419,6 +420,27 @@ describe('cross-platform path handling', () => {
     expect(result).toBe('hello');
 
     await rm(root, { recursive: true, force: true });
+  });
+
+  it.runIf(process.platform === 'win32')('accepts a root given as a Windows 8.3 short path', async (ctx) => {
+    const root = await mkdtemp(join(tmpdir(), 'squad-short-path-test-'));
+    try {
+      const longRoot = await realpath(root);
+      const shortRoot = execFileSync('cmd.exe', ['/d', '/s', '/c', `"for %I in ("${longRoot}") do @echo %~sI"`], {
+        encoding: 'utf8',
+        windowsVerbatimArguments: true,
+      }).trim();
+      if (shortRoot.toLowerCase() === longRoot.toLowerCase()) ctx.skip('8.3 short names are disabled on this volume');
+      const confinedProvider = new FSStorageProvider(shortRoot);
+
+      await confinedProvider.write('nested/test.txt', 'hello');
+      confinedProvider.writeSync('sync.txt', 'sync');
+
+      expect(await confinedProvider.read(join(shortRoot, 'nested', 'test.txt'))).toBe('hello');
+      expect(confinedProvider.readSync(join(longRoot, 'sync.txt'))).toBe('sync');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 

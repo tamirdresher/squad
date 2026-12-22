@@ -188,8 +188,8 @@ describe('the repository launcher script (#2462)', () => {
     return spawnSync(process.execPath, [path.join(root, '.squad', 'squad.mjs'), ...args], {
       cwd,
       encoding: 'utf8',
-      // PATH without a real squad, so the result depends only on the repository.
-      env: { PATH: path.dirname(process.execPath), ...env },
+      // PATH without a real squad, and a Squad home without a recorded CLI, so the result depends only on the repository.
+      env: { PATH: path.dirname(process.execPath), SQUAD_HOME: path.join(root, 'empty-squad-home'), ...env },
     });
   }
 

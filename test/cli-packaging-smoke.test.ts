@@ -15,6 +15,7 @@ import { mkdtempSync, rmSync, existsSync, readFileSync, renameSync } from 'node:
 import { join } from 'node:path';
 import { execSync, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
 
 const NO_COLOR_ENV = {
   ...process.env,
@@ -210,6 +211,18 @@ describe('CLI packaging smoke test', { timeout: 120_000 }, () => {
     return Boolean(findDependencyPath(cli, dependency));
   }
 
+  // Node also resolves packages from node_modules folders above the temp install (for example a
+  // stray ~/node_modules on a developer machine), which the test cannot hide.
+  function resolvesFromCli(cli: InstalledCli | undefined, dependency: string): boolean {
+    if (!cli) return false;
+    try {
+      createRequire(cli.cliEntryPath).resolve(dependency);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function findDependencyPath(cli: InstalledCli | undefined, dependency: string): string | undefined {
     if (!cli) return undefined;
 
@@ -305,11 +318,12 @@ describe('CLI packaging smoke test', { timeout: 120_000 }, () => {
     });
   }
 
-  it('start command gracefully handles forced-missing node-pty', () => {
+  it('start command gracefully handles forced-missing node-pty', (ctx) => {
     expect(installedCli).toBeDefined();
 
     const nodePtyPath = findDependencyPath(installedCli, 'node-pty');
     if (!nodePtyPath) {
+      if (resolvesFromCli(installedCli, 'node-pty')) ctx.skip('node-pty is installed above the temp install (outside the package), so it cannot be hidden');
       const result = runCommand(['start']);
       expect(result.timedOut).not.toBe(true);
 
@@ -324,6 +338,7 @@ describe('CLI packaging smoke test', { timeout: 120_000 }, () => {
 
     try {
       expect(isDependencyInstalled(installedCli, 'node-pty')).toBe(false);
+      if (resolvesFromCli(installedCli, 'node-pty')) ctx.skip('node-pty is installed above the temp install (outside the package), so it cannot be hidden');
 
       const result = runCommand(['start']);
       expect(result.timedOut).not.toBe(true);

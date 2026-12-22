@@ -67,6 +67,7 @@ export const CATEGORY_RULES = Object.freeze([
     reason: "it.runIf(process.platform !== 'win32'): POSIX-only legacy symlink-hash reconciliation",
   },
   { category: 'env-gated', file: /profile-boundary\.test\.ts$/, reason: 'host lacks 8.3 short names or symlink/junction privilege' },
+  { category: 'env-gated', file: 'test/storage-provider.test.ts', title: 'accepts a root given as a Windows 8.3 short path', reason: 'it.runIf(win32): Windows-only 8.3 short path root; skipped where the volume has 8.3 names disabled' },
   { category: 'env-gated', file: /state-backend\.test\.ts$/, reason: 'platform-gated state backend case' },
   { category: 'env-gated', file: /docs-build\.test\.ts$/, reason: 'docs dependencies not installed' },
   { category: 'env-gated', file: /(aspire-integration|cli\/aspire)\.test\.ts$/, reason: 'aspire CLI absent' },

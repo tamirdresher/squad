@@ -268,7 +268,9 @@ describe('MessageStream formatting', () => {
         ],
       })
     );
-    expect(lastFrame()!).toContain('─'.repeat(10));
+    // Windows consoles without Unicode support (no WT_SESSION) get the ASCII rule.
+    const rule = process.platform !== 'win32' || process.env['WT_SESSION'] ? '─' : '-';
+    expect(lastFrame()!).toContain(rule.repeat(10));
   });
 
   it('no horizontal rule before the first message', () => {

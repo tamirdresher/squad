@@ -72,3 +72,16 @@ plugins/** text eol=lf
 *.png binary -eol
 *.jpg binary -eol
 *.gif binary -eol
+
+# Squad: gh-aw workflow sources are installed and verified by content digest, and the
+# command contracts parse their exact bytes. Windows checkouts must not rewrite them
+# to CRLF, or local installs and tests see a digest mismatch.
+workflows/** text eol=lf
+.github/workflows/*.md text eol=lf
+.github/aw/** text eol=lf
+# Conformance fixtures for the charter spec above bind exact bytes too.
+test-fixtures/spec/** text eol=lf
+# Every gh-aw-enlistment skill copy must match the LF-pinned plugins/ and workflows/ copies byte for byte.
+**/skills/gh-aw-enlistment/SKILL.md text eol=lf
+# The built-in charter templates must match their LF-pinned workflows/shared/builtins copies.
+packages/*/templates/*-charter.md text eol=lf

@@ -55,14 +55,39 @@ const layout: Record<string, string> = {
   LOCALAPPDATA: path.join(guardRoot, 'localappdata'),
   XDG_CONFIG_HOME: path.join(guardRoot, 'xdg-config'),
 };
+const originalLocalAppData = process.env['LOCALAPPDATA'];
 for (const [name, dir] of Object.entries(layout)) {
   if (inside(process.env[name])) continue; // an outer harness already isolated it
   fs.mkdirSync(dir, { recursive: true });
   process.env[name] = dir;
 }
 
+// 3. Keep the developer's gh extensions visible on Windows. gh stores extensions under
+//    %LOCALAPPDATA%\GitHub CLI\extensions unless XDG_DATA_HOME is set. With LOCALAPPDATA
+//    redirected, `gh aw` is no longer found, and gh silently installs the *latest* gh-aw into
+//    the throw-away profile, so compile-backed tests run a different compiler than the one CI
+//    pins. Link only the extensions directory back; gh config and state stay redirected.
+//    Linux and macOS keep extensions under ~/.local/share/gh, which this guard never moves.
+const ghExtensionsLink = linkGhExtensions();
+function linkGhExtensions(): string | undefined {
+  if (process.platform !== 'win32' || process.env['XDG_DATA_HOME'] || !originalLocalAppData) return undefined;
+  if (process.env['LOCALAPPDATA'] === originalLocalAppData) return undefined;
+  const target = path.join(originalLocalAppData, 'GitHub CLI', 'extensions');
+  const link = path.join(process.env['LOCALAPPDATA']!, 'GitHub CLI', 'extensions');
+  try {
+    if (!fs.statSync(target).isDirectory() || fs.existsSync(link)) return undefined;
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(target, link, 'junction');
+    return link;
+  } catch {
+    return undefined;
+  }
+}
+
 process.env['SQUAD_TEST_PROFILE_GUARD'] = guardRoot;
 
 process.once('exit', () => {
+  // Remove the junction itself first so cleanup can never reach the real extensions.
+  if (ghExtensionsLink) try { fs.unlinkSync(ghExtensionsLink); } catch { /* best effort */ }
   try { fs.rmSync(guardRoot, { recursive: true, force: true }); } catch { /* best effort */ }
 });

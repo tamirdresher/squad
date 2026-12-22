@@ -22,7 +22,7 @@ export class FSStorageProvider implements StorageProvider {
 
   constructor(rootDir?: string) {
     this.lexicalRoot = rootDir ? resolve(rootDir) : undefined;
-    this.rootDir = this.lexicalRoot ? realpathSync(this.lexicalRoot) : undefined;
+    this.rootDir = this.lexicalRoot ? realpathSync.native(this.lexicalRoot) : undefined;
   }
 
   /**
@@ -118,7 +118,7 @@ export class FSStorageProvider implements StorageProvider {
     
     // Check for symlink traversal
     try {
-      const real = realpathSync(resolved);
+      const real = realpathSync.native(resolved);
       if (!this.pathStartsWith(real, this.rootDir + sep) && !this.pathEquals(real, this.rootDir)) {
         throw new Error(`Symlink traversal blocked: ${filePath}`);
       }
@@ -130,7 +130,7 @@ export class FSStorageProvider implements StorageProvider {
         while (!this.pathEquals(checkPath, this.rootDir)) {
           checkPath = dirname(checkPath);
           try {
-            const realAncestor = realpathSync(checkPath);
+            const realAncestor = realpathSync.native(checkPath);
             if (!this.pathStartsWith(realAncestor, this.rootDir + sep) && !this.pathEquals(realAncestor, this.rootDir)) {
               throw new Error(`Symlink traversal blocked: ${filePath}`);
             }
