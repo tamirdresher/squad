@@ -84,4 +84,7 @@ test-fixtures/spec/** text eol=lf
 # Every gh-aw-enlistment skill copy must match the LF-pinned plugins/ and workflows/ copies byte for byte.
 **/skills/gh-aw-enlistment/SKILL.md text eol=lf
 # The built-in charter templates must match their LF-pinned workflows/shared/builtins copies.
+# Pin the canonical sources too: scripts/sync-templates.mjs copies their bytes into the mirrors.
+.squad-templates/*-charter.md text eol=lf
+templates/*-charter.md text eol=lf
 packages/*/templates/*-charter.md text eol=lf

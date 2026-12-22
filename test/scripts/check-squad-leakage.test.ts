@@ -96,7 +96,7 @@ describe('Git --name-only path decoding', () => {
 const quotedPathsSupported = process.platform !== 'win32';
 
 describe.skipIf(!quotedPathsSupported).each([true, false])('real leakage scanner with core.quotePath=%s', (quotePath) => {
-  it('emits the exact raw semantic canary path', () => {
+  it('[platform: non-win32] emits the exact raw semantic canary path', () => {
     const cwd = createRepository(quotePath);
     const rawGitOutput = git(cwd, ['diff', 'dev...HEAD', '--name-only', '--', '.squad/']);
     expect(rawGitOutput).toContain('\\"double quote\\"');

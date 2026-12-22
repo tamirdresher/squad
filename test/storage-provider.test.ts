@@ -422,14 +422,14 @@ describe('cross-platform path handling', () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it.runIf(process.platform === 'win32')('accepts a root given as a Windows 8.3 short path', async (ctx) => {
+  it.runIf(process.platform === 'win32')('[platform: win32] accepts a root given as a Windows 8.3 short path', async (ctx) => {
     const root = await mkdtemp(join(tmpdir(), 'squad-short-path-test-'));
     try {
       const longRoot = await realpath(root);
-      const shortRoot = execFileSync('cmd.exe', ['/d', '/s', '/c', `"for %I in ("${longRoot}") do @echo %~sI"`], {
-        encoding: 'utf8',
+      // /u makes cmd write UTF-16LE, so non-ASCII path parts survive any console code page.
+      const shortRoot = execFileSync('cmd.exe', ['/d', '/u', '/s', '/c', `"for %I in ("${longRoot}") do @echo %~sI"`], {
         windowsVerbatimArguments: true,
-      }).trim();
+      }).toString('utf16le').trim();
       if (shortRoot.toLowerCase() === longRoot.toLowerCase()) ctx.skip('8.3 short names are disabled on this volume');
       const confinedProvider = new FSStorageProvider(shortRoot);
 

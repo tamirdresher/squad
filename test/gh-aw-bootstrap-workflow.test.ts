@@ -1045,7 +1045,7 @@ describe('automatic Squad bootstrap workflow', () => {
   });
 
   // The mounted safeoutputs tool is a shebang script on a ':'-separated PATH, as on the Linux workflow runner.
-  it.skipIf(process.platform === 'win32')('submits seven chunks through the authenticated runner without printing or transcribing them', () => {
+  it.skipIf(process.platform === 'win32')('[platform: non-win32] submits seven chunks through the authenticated runner without printing or transcribing them', () => {
     const fixture = submissionFixture();
     cpSync(resolve(ROOT, 'workflows/shared'), join(fixture.root, '.github/workflows/shared'), { recursive: true });
     write(fixture.root, '.github/workflows/squad-bootstrap-payload.json', fixture.text);
@@ -1093,7 +1093,7 @@ describe('automatic Squad bootstrap workflow', () => {
     expect(existsSync(fixture.capture)).toBe(false);
   });
 
-  it.skipIf(process.platform === 'win32')('fails explicitly without retries when the mounted tool fails or is unavailable', () => {
+  it.skipIf(process.platform === 'win32')('[platform: non-win32] fails explicitly without retries when the mounted tool fails or is unavailable', () => {
     const fixture = submissionFixture();
     const failed = fixture.submit({ PROXY_FAIL: '1' });
     expect(failed.status).not.toBe(0);
