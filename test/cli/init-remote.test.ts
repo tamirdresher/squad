@@ -108,4 +108,22 @@ describe('CLI: init-remote command', () => {
     expect(content).toContain('dist/');
     expect(content).toContain('.squad/config.json');
   });
+
+  it('returns the persisted stateBackend so init scaffolds for it', async () => {
+    const { writeRemoteConfig } = await import('@bradygaster/squad-cli/commands/init-remote');
+    mkdirSync(join(PROJECT_DIR, '.squad'), { recursive: true });
+    writeFileSync(join(PROJECT_DIR, '.squad', 'config.json'), JSON.stringify({ stateBackend: 'orphan' }));
+    expect(writeRemoteConfig(PROJECT_DIR, TEAM_DIR)).toEqual({ stateBackend: 'orphan' });
+    expect(writeRemoteConfig(join(TEST_ROOT, 'fresh'), TEAM_DIR)).toEqual({});
+  });
+
+  it('refuses externalized state and leaves config.json unchanged', async () => {
+    const { writeRemoteConfig } = await import('@bradygaster/squad-cli/commands/init-remote');
+    const configPath = join(PROJECT_DIR, '.squad', 'config.json');
+    mkdirSync(join(PROJECT_DIR, '.squad'), { recursive: true });
+    const external = JSON.stringify({ version: 1, stateLocation: 'external', projectKey: 'custom-key' });
+    writeFileSync(configPath, external);
+    expect(() => writeRemoteConfig(PROJECT_DIR, TEAM_DIR)).toThrow(/squad internalize/);
+    expect(readFileSync(configPath, 'utf-8')).toBe(external);
+  });
 });

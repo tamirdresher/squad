@@ -15,6 +15,7 @@ import { FSStorageProvider } from './storage/fs-storage-provider.js';
 import type { StorageProvider, StorageStats } from './storage/storage-provider.js';
 import { StateKeyConflictError, StateBackendUncertaintyError } from './storage/storage-error.js';
 import type { BackendStateStore } from './backend/types.js';
+import { stripUtf8Bom } from './config/json-file.js';
 
 const storage = new FSStorageProvider();
 
@@ -1496,7 +1497,7 @@ export function resolveStateBackend(squadDir: string, repoRoot: string, cliOverr
     const configPath = path.join(squadDir, 'config.json');
     const raw = storage.readSync(configPath);
     if (raw) {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const parsed = JSON.parse(stripUtf8Bom(raw)) as Record<string, unknown>;
       if (typeof parsed['stateBackend'] === 'string' && isValidBackendType(parsed['stateBackend'])) {
         configBackend = normalizeBackendType(parsed['stateBackend']);
       }

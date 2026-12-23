@@ -177,28 +177,31 @@ export function discoverFromUpstreams(squadDir: string): DiscoveredSquad[] {
     return [];
   }
 
-  if (!Array.isArray(config.upstreams)) return [];
+  if (config === null || typeof config !== 'object' || !Array.isArray(config.upstreams)) return [];
 
   const discovered: DiscoveredSquad[] = [];
-  for (const upstream of config.upstreams) {
-    if (upstream.type === 'local' && upstream.source) {
-      const manifest = readManifest(upstream.source);
+  for (const upstream of config.upstreams as unknown[]) {
+    if (upstream === null || typeof upstream !== 'object') continue;
+    const { type, source, name } = upstream as Partial<UpstreamEntry>;
+    if (typeof name !== 'string') continue;
+    if (type === 'local' && typeof source === 'string' && source) {
+      const manifest = readManifest(source);
       if (manifest) {
         discovered.push({
           manifest,
           source: 'upstream',
-          sourceRef: upstream.name,
+          sourceRef: name,
         });
       }
-    } else if (upstream.type === 'git') {
+    } else if (type === 'git') {
       // For git upstreams, check the cached clone directory
-      const cloneDir = join(squadDir, '_upstream_repos', upstream.name);
+      const cloneDir = join(squadDir, '_upstream_repos', name);
       const manifest = readManifest(cloneDir);
       if (manifest) {
         discovered.push({
           manifest,
           source: 'upstream',
-          sourceRef: upstream.name,
+          sourceRef: name,
         });
       }
     }

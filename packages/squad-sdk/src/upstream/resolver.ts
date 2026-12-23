@@ -21,6 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FSStorageProvider } from '../storage/fs-storage-provider.js';
 import type { StorageProvider } from '../storage/storage-provider.js';
+import { stripUtf8Bom } from '../config/json-file.js';
 import type {
   EffectiveUpstreamContext,
   InheritedDocument,
@@ -346,7 +347,7 @@ export function readUpstreamConfig(squadDir: string, storage: StorageProvider = 
 
   try {
     const raw = storage.readSync(configPath) ?? '';
-    const parsed = JSON.parse(raw) as UpstreamConfig;
+    const parsed = JSON.parse(stripUtf8Bom(raw)) as UpstreamConfig;
     if (!parsed.upstreams || !Array.isArray(parsed.upstreams)) return null;
     return parsed;
   } catch {
@@ -362,7 +363,7 @@ function readNestedUpstreamConfig(squadDir: string, reader: ContainedReader): Up
   const raw = reader.readOptional(path.join(squadDir, 'upstream.json'), UPSTREAM_MAX_NESTED_CONFIG_BYTES);
   if (raw === null) return null;
   try {
-    const parsed = JSON.parse(raw) as UpstreamConfig;
+    const parsed = JSON.parse(stripUtf8Bom(raw)) as UpstreamConfig;
     if (!parsed.upstreams || !Array.isArray(parsed.upstreams)) return null;
     return parsed;
   } catch {

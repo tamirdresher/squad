@@ -16,7 +16,7 @@
 
 import path from 'node:path';
 import { writeFileSync } from 'node:fs';
-import { FSStorageProvider, readJsonFileForUpdate, resolveExternalStateDir, deriveProjectKey } from '@bradygaster/squad-sdk';
+import { FSStorageProvider, readJsonFileForUpdate, resolveExternalStateDir, deriveProjectKey, stripUtf8Bom } from '@bradygaster/squad-sdk';
 import { fatal } from '../core/errors.js';
 
 const storage = new FSStorageProvider();
@@ -188,7 +188,7 @@ export function runInternalize(projectDir: string): void {
 
   let config: { stateLocation?: string; projectKey?: string };
   try {
-    config = JSON.parse(storage.readSync(configPath) ?? '{}');
+    config = JSON.parse(stripUtf8Bom(storage.readSync(configPath) ?? '{}'));
   } catch {
     fatal('.squad/config.json is malformed.');
     return;
@@ -233,7 +233,7 @@ export function runInternalize(projectDir: string): void {
   try {
     const raw = storage.readSync(configPath);
     if (raw != null) {
-      const parsed = JSON.parse(raw);
+      const parsed = JSON.parse(stripUtf8Bom(raw));
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         fullConfig = parsed as Record<string, unknown>;
       }

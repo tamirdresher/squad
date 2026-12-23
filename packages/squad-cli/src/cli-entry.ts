@@ -372,8 +372,8 @@ async function main(): Promise<void> {
       }
       const { writeRemoteConfig } = await import('./cli/commands/init-remote.js');
       const dest = process.cwd();
-      writeRemoteConfig(dest, teamPath);
-      await runInit(dest, { clients: initClients, claudePlugin: initClaudePlugin });
+      const { stateBackend: remoteStateBackend } = writeRemoteConfig(dest, teamPath);
+      await runInit(dest, { clients: initClients, claudePlugin: initClaudePlugin, stateBackend: remoteStateBackend });
       return;
     }
 
@@ -1160,8 +1160,8 @@ async function main(): Promise<void> {
       fatal('Usage: squad init-remote <team-repo-path>');
     }
     const dest = process.cwd();
-    writeRemoteConfig(dest, teamPath);
-    await runInit(dest);
+    const { stateBackend: remoteStateBackend } = writeRemoteConfig(dest, teamPath);
+    await runInit(dest, { stateBackend: remoteStateBackend });
     return;
   }
 

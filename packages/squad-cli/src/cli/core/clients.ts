@@ -29,6 +29,7 @@ import {
 } from '@bradygaster/squad-sdk/client';
 import { projectSquadStateMcpSpec, resolveCommittedSquadStateMcpSpec } from './mcp-spec.js';
 import { resolveSquadPaths } from '@bradygaster/squad-sdk/resolution';
+import { stripUtf8Bom } from '@bradygaster/squad-sdk';
 import { getPackageVersion } from './version.js';
 
 export { CLIENT_IDS, parseClients, type ClientId };
@@ -63,7 +64,7 @@ export function readClientFlag(args: readonly string[]): ClientId[] | undefined 
 export function readConfiguredClients(squadDir: string): ClientId[] {
   const file = resolveInsideRoot(squadDir, 'config.json');
   try {
-    const cfg = JSON.parse(fs.readFileSync(file, 'utf8')) as { clients?: unknown };
+    const cfg = JSON.parse(stripUtf8Bom(fs.readFileSync(file, 'utf8'))) as { clients?: unknown };
     return normalizeClientIds(cfg.clients).clients;
   } catch {
     // missing or malformed config: no configured clients
@@ -75,7 +76,7 @@ export function readConfiguredClients(squadDir: string): ClientId[] {
 export function readUnknownConfiguredClients(squadDir: string): string[] {
   const file = resolveInsideRoot(squadDir, 'config.json');
   try {
-    const cfg = JSON.parse(fs.readFileSync(file, 'utf8')) as { clients?: unknown };
+    const cfg = JSON.parse(stripUtf8Bom(fs.readFileSync(file, 'utf8'))) as { clients?: unknown };
     return extractUnknownPortableClientIds(normalizeClientIds(cfg.clients).rejected);
   } catch {
     return [];
@@ -90,7 +91,7 @@ export function persistClients(squadDir: string, clients: readonly (ClientId | s
   if (fs.existsSync(file)) {
     let parsed: unknown;
     try {
-      parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      parsed = JSON.parse(stripUtf8Bom(fs.readFileSync(file, 'utf8')));
     } catch (err) {
       throw new Error(`Refusing to overwrite malformed ${file}: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -134,7 +135,7 @@ export function persistClaudePlugin(squadDir: string, on: boolean): void {
   const file = resolveInsideRoot(squadDir, 'config.json');
   let cfg: Record<string, unknown> = {};
   if (fs.existsSync(file)) {
-    const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const parsed: unknown = JSON.parse(stripUtf8Bom(fs.readFileSync(file, 'utf8')));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error(`Refusing to overwrite ${file}: root must be a JSON object`);
     }
