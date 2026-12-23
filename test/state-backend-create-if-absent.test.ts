@@ -68,7 +68,7 @@ async function runConcurrentGitCreators(
 ): Promise<string[]> {
   const modulePath = join(process.cwd(), 'packages/squad-sdk/src/state-backend.ts');
   const moduleUrl = pathToFileURL(modulePath).href;
-  const loaderPath = join(process.cwd(), 'test/helpers/typescript-source-loader.mjs');
+  const loaderPath = pathToFileURL(join(process.cwd(), 'test/helpers/typescript-source-loader.mjs')).href;
   const barrierPrefix = join(repoRoot, `.create-barrier-${randomBytes(4).toString('hex')}`);
   const script = `
       import { GitNotesBackend, OrphanBranchBackend, TwoLayerBackend } from ${JSON.stringify(moduleUrl)};

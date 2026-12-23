@@ -131,9 +131,11 @@ describe('release test reconciliation', () => {
   it('requires the Windows-only test to be present and passed in Windows evidence', () => {
     const title = '[platform: win32] removes the legacy raw uppercase Windows drive hash while preserving unrelated entries';
     const memoryTitle = '[platform: win32] retries transient Windows index rename sharing violations';
+    const storageTitle = '[platform: win32] accepts a root given as a Windows 8.3 short path';
     const result = reconcile(reportForMany([
       { file: 'D:\\a\\squad\\squad\\test\\mcp-root-write.test.ts', title, status: 'passed' },
       { file: 'D:\\a\\squad\\squad\\test\\memory-providers.test.ts', title: memoryTitle, status: 'passed' },
+      { file: 'D:\\a\\squad\\squad\\test\\storage-provider.test.ts', title: storageTitle, status: 'passed' },
     ]), {
       platform: 'win32',
       requirePlatformExecutions: true,
@@ -154,6 +156,13 @@ describe('release test reconciliation', () => {
         status: 'passed',
         ok: true,
       },
+      {
+        file: 'test/storage-provider.test.ts',
+        title: storageTitle,
+        platform: 'win32',
+        status: 'passed',
+        ok: true,
+      },
     ]);
     expect(result.summary.ok).toBe(true);
     expect(shouldFail(result, { failOnUnexplained: true })).toBe(false);
@@ -168,6 +177,7 @@ describe('release test reconciliation', () => {
     expect(result.summary.requiredExecutions).toEqual([
       expect.objectContaining({ file: 'test/mcp-root-write.test.ts', platform: 'win32', status: 'missing', ok: false }),
       expect.objectContaining({ file: 'test/memory-providers.test.ts', platform: 'win32', status: 'missing', ok: false }),
+      expect.objectContaining({ file: 'test/storage-provider.test.ts', platform: 'win32', status: 'missing', ok: false }),
     ]);
     expect(result.summary.ok).toBe(false);
     expect(shouldFail(result, { failOnUnexplained: true })).toBe(true);

@@ -21,7 +21,8 @@ const REFLECT_PATHS = [
 ];
 
 function read(path: string): string {
-  return readFileSync(resolve(ROOT, path), 'utf8');
+  // Markdown is not pinned to LF, so Windows checkouts get CRLF.
+  return readFileSync(resolve(ROOT, path), 'utf8').replace(/\r\n/g, '\n');
 }
 
 describe('coordinator scope and persistence rules', () => {
