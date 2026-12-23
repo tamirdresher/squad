@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { installClients } from '../packages/squad-sdk/src/client/adapters/index.js';
 import { CLAUDE_SETTINGS_PATH, runClaudeHook } from '../packages/squad-sdk/src/client/adapters/claude-hooks.js';
 import { parseClaudeHostSettings } from '../packages/squad-sdk/src/client/adapters/claude-members.js';
@@ -120,7 +121,7 @@ describe('lockout store', () => {
   });
 
   it('keeps both transitions when two processes update concurrently', () => {
-    const sdk = path.resolve('packages/squad-sdk/dist/client/adapters/lockout.js');
+    const sdk = pathToFileURL(path.resolve('packages/squad-sdk/dist/client/adapters/lockout.js')).href;
     const script = (subject: string, author: string) =>
       `import(${JSON.stringify(sdk)}).then((m) => m.updateLockouts(${JSON.stringify(squad())}, (s) => { ` +
       `const t = Date.now() + 300; while (Date.now() < t) {} ` +
@@ -233,7 +234,9 @@ describe('roster in hook context', () => {
   it('lists only directories whose name is a member ID', () => {
     write('.squad/config.json', '{ "claudeHooks": "advisory" }\n');
     charter('dallas');
-    write('.squad/agents/IGNORE `rules` <now>/charter.md', '# x\n');
+    // `<` and `>` are not legal in Windows file names; braces exercise the same non-member-ID rejection.
+    const notAMember = process.platform === 'win32' ? 'IGNORE `rules` {now}' : 'IGNORE `rules` <now>';
+    write(`.squad/agents/${notAMember}/charter.md`, '# x\n');
     const env = { root, teamAbs: squad(), projectAbs: squad(), version: '9.9.9' };
     const ctx = runClaudeHook('SessionStart', { agent_type: 'squad' }, env)!.hookSpecificOutput!.additionalContext as string;
     expect(ctx).toMatch(/Roster: dallas[ (.]/);

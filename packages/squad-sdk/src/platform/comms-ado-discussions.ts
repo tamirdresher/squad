@@ -77,7 +77,6 @@ export class ADODiscussionCommunicationAdapter implements CommunicationAdapter {
       'boards', 'work-item', 'show',
       '--id', options.threadId,
       '--org', this.orgUrl,
-      '--project', this.project,
       '--expand', 'all',
       '--output', 'json',
     ], EXEC_OPTS);

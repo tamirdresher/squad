@@ -159,6 +159,14 @@ export class AzureDevOpsAdapter implements PlatformAdapter {
     return ['--org', this.wiOrgUrl, '--project', this.wiProject];
   }
 
+  /**
+   * Org-only args for work item commands that look items up by ID and do not
+   * accept `--project` (`az boards work-item show` / `update`).
+   */
+  private get workItemOrgArgs(): string[] {
+    return ['--org', this.wiOrgUrl];
+  }
+
   private az(args: string[]): string {
     // On Windows, shell:true joins args with spaces without quoting — quote any arg containing whitespace.
     const safeArgs = IS_WINDOWS
@@ -207,7 +215,7 @@ export class AzureDevOpsAdapter implements PlatformAdapter {
 
   async getWorkItem(id: number): Promise<WorkItem> {
     const output = this.az([
-      'boards', 'work-item', 'show', '--id', String(id), ...this.workItemArgs, '--output', 'json',
+      'boards', 'work-item', 'show', '--id', String(id), ...this.workItemOrgArgs, '--output', 'json',
     ]);
     const wi = parseJson<{
       id: number;
@@ -321,7 +329,7 @@ export class AzureDevOpsAdapter implements PlatformAdapter {
     const tagsStr = currentTags.join('; ');
     this.az([
       'boards', 'work-item', 'update', '--id', String(workItemId),
-      '--fields', `System.Tags=${tagsStr}`, ...this.workItemArgs, '--output', 'json',
+      '--fields', `System.Tags=${tagsStr}`, ...this.workItemOrgArgs, '--output', 'json',
     ]);
   }
 
@@ -331,14 +339,14 @@ export class AzureDevOpsAdapter implements PlatformAdapter {
     const tagsStr = updatedTags.join('; ');
     this.az([
       'boards', 'work-item', 'update', '--id', String(workItemId),
-      '--fields', `System.Tags=${tagsStr}`, ...this.workItemArgs, '--output', 'json',
+      '--fields', `System.Tags=${tagsStr}`, ...this.workItemOrgArgs, '--output', 'json',
     ]);
   }
 
   async addComment(workItemId: number, comment: string): Promise<void> {
     this.az([
       'boards', 'work-item', 'update', '--id', String(workItemId),
-      '--discussion', comment, ...this.workItemArgs, '--output', 'json',
+      '--discussion', comment, ...this.workItemOrgArgs, '--output', 'json',
     ]);
   }
 
@@ -349,7 +357,7 @@ export class AzureDevOpsAdapter implements PlatformAdapter {
     const value = assignee ?? '';
     this.az([
       'boards', 'work-item', 'update', '--id', String(workItemId),
-      '--fields', `System.AssignedTo=${value}`, ...this.workItemArgs, '--output', 'json',
+      '--fields', `System.AssignedTo=${value}`, ...this.workItemOrgArgs, '--output', 'json',
     ]);
   }
 
@@ -438,7 +446,8 @@ export class AzureDevOpsAdapter implements PlatformAdapter {
   async mergePullRequest(id: number): Promise<void> {
     this.az([
       'repos', 'pr', 'update', '--id', String(id),
-      '--status', 'completed', ...this.defaultArgs, '--output', 'json',
+      // `az repos pr update` does not accept --project; PRs are looked up by ID.
+      '--status', 'completed', '--org', this.orgUrl, '--output', 'json',
     ]);
   }
 
