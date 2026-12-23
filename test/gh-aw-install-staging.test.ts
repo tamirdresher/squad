@@ -198,7 +198,8 @@ describe('gh-aw: verified ownership staging under consumer ignore rules', () => 
     expect(git(root, 'diff', '--cached', '--name-only').trim()).toBe(OWNERSHIP_DESTINATION);
     expect(git(root, 'diff', '--name-only').trim()).toBe(`${unrelated}/ordinary-file-00000.txt`);
     expect(readFileSync(join(root, unrelated, 'untracked.txt'), 'utf8')).toBe('untracked consumer content\n');
-  }, 30_000);
+    // Writing and staging 20,000 files takes over a minute on NTFS; Linux keeps the tight budget.
+  }, process.platform === 'win32' ? 180_000 : 30_000);
 
   it('reproduces the silent omission, then force-stages only the exact required JSON', () => {
     const root = consumer();

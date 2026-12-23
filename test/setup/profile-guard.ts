@@ -55,10 +55,47 @@ const layout: Record<string, string> = {
   LOCALAPPDATA: path.join(guardRoot, 'localappdata'),
   XDG_CONFIG_HOME: path.join(guardRoot, 'xdg-config'),
 };
+const originalLocalAppData = process.env['LOCALAPPDATA'];
 for (const [name, dir] of Object.entries(layout)) {
   if (inside(process.env[name])) continue; // an outer harness already isolated it
   fs.mkdirSync(dir, { recursive: true });
   process.env[name] = dir;
+}
+
+// 3. Keep the developer's installed gh-aw visible on Windows. gh stores extensions under
+//    %LOCALAPPDATA%\GitHub CLI\extensions unless XDG_DATA_HOME is set. With LOCALAPPDATA
+//    redirected, `gh aw` is no longer found, and gh silently installs the *latest* gh-aw into
+//    the throw-away profile, so compile-backed tests run a different compiler than the one CI
+//    pins. Mirror only an existing gh-aw extension into the throw-away profile: the binary is
+//    hard-linked (copied across volumes) and the manifest copied, so other extensions, gh
+//    config and state stay redirected and nothing gh writes there reaches the real profile.
+//    A junction is not usable: gh treats a linked extension directory as a script extension.
+//    Linux and macOS keep extensions under ~/.local/share/gh, which this guard never moves.
+mirrorGhAwExtension();
+function mirrorGhAwExtension(): void {
+  if (process.platform !== 'win32' || process.env['XDG_DATA_HOME'] || !originalLocalAppData) return;
+  if (process.env['LOCALAPPDATA'] === originalLocalAppData) return;
+  const source = path.join(originalLocalAppData, 'GitHub CLI', 'extensions', 'gh-aw');
+  const dest = path.join(process.env['LOCALAPPDATA']!, 'GitHub CLI', 'extensions', 'gh-aw');
+  const staging = `${dest}.${process.pid}.tmp`;
+  try {
+    if (!fs.statSync(source).isDirectory() || fs.existsSync(dest)) return;
+    fs.mkdirSync(staging, { recursive: true });
+    for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const from = path.join(source, entry.name);
+      const to = path.join(staging, entry.name);
+      if (entry.name.endsWith('.exe')) {
+        try { fs.linkSync(from, to); } catch { fs.copyFileSync(from, to); }
+      } else {
+        fs.copyFileSync(from, to);
+      }
+    }
+    // Publish atomically so concurrent workers never see a half-populated extension.
+    fs.renameSync(staging, dest);
+  } catch {
+    try { fs.rmSync(staging, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
 }
 
 process.env['SQUAD_TEST_PROFILE_GUARD'] = guardRoot;

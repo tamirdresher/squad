@@ -1967,7 +1967,8 @@ describe('live downstream verification', () => {
         },
       );
       expect(workflow.on).toHaveProperty('workflow_dispatch');
-      const audit = JSON.parse(files.get(join(f.root, 'activation-comments.json'))!);
+      // The collector builds the path with `/`, which join() would turn into `\` on Windows.
+      const audit = JSON.parse(files.get(`${f.root}/activation-comments.json`)!);
       expect(audit.scope).toBe(eventName === 'workflow_run' ? 'recent-candidates' : 'full-history');
       const records = audit.comments;
       expect(records.map((record: any) => record.id)).toContain(original.id);
