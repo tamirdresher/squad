@@ -97,7 +97,7 @@ describe('buildInitModePrompt — always-included built-ins', () => {
   it.each([
     ['default casting', false],
     ['base roles', true],
-  ])('names Fact Checker as always included (%s)', (_label, useBaseRoles) => {
+  ] as const)('names Fact Checker as always included (%s)', (_label, useBaseRoles) => {
     const prompt = buildInitModePrompt({ teamRoot: tmpdir(), useBaseRoles });
     expect(prompt).toContain(
       'Scribe, Ralph, Rai, and Fact Checker are always included automatically',
